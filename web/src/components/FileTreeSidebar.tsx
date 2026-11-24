@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
@@ -59,6 +60,7 @@ interface FileTreeSidebarProps {
   onRequestDeleteDoc: (docPath: string) => void;
   onOpenSearch: () => void;
   onOpenAuth: () => void;
+  onOpenSettings: () => void;
   onReindex: () => void;
   onToggleTheme: () => void;
 }
@@ -79,6 +81,7 @@ export function FileTreeSidebar({
   onRequestDeleteDoc,
   onOpenSearch,
   onOpenAuth,
+  onOpenSettings,
   onReindex,
   onToggleTheme,
 }: FileTreeSidebarProps) {
@@ -104,7 +107,7 @@ export function FileTreeSidebar({
   };
 
   return (
-    <aside className="flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground select-none">
+    <aside className="flex h-full w-full flex-col bg-sidebar text-sidebar-foreground select-none">
       {/* Brand header */}
       <div className="flex h-12 shrink-0 items-center justify-between px-3">
         <div className="flex min-w-0 items-center gap-2">
@@ -277,6 +280,23 @@ export function FileTreeSidebar({
         </Tooltip>
 
         <div className="flex items-center gap-1">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={onOpenSettings}
+                  aria-label="外观与排版设置"
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <SlidersHorizontal className="size-3.5" />
+                </Button>
+              }
+            />
+            <TooltipPopup>外观与排版设置</TooltipPopup>
+          </Tooltip>
+
           <Tooltip>
             <TooltipTrigger
               render={

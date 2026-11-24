@@ -13,10 +13,18 @@ import {
   RefreshCw,
   Save,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { FileTreeSidebar } from "@/components/FileTreeSidebar";
 import { MarkdownEditor, type ViewMode } from "@/components/MarkdownEditor";
 import {
@@ -26,6 +34,7 @@ import {
   UnsavedChangesDialog,
 } from "@/components/Modals";
 import { SearchDialog } from "@/components/SearchDialog";
+import { SettingsDialog } from "@/components/SettingsDialog";
 import { Badge } from "@/components/ui/badge";
 import {
   Breadcrumb,
@@ -64,6 +73,17 @@ import {
   type HealthResponse,
   setStoredToken,
 } from "@/lib/api";
+import {
+  applyPreferencesToDOM,
+  clamp,
+  DEFAULT_PREFERENCES,
+  loadPreferences,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  savePreferences,
+  type UserPreferences,
+} from "@/lib/preferences";
 import { ancestorFolders } from "@/lib/tree";
 import { cn } from "@/lib/utils";
 
@@ -127,7 +147,10 @@ function formatTime(iso: string): string {
 
 export function App() {
   const [theme, setTheme] = useState<"light" | "dark">(getInitialTheme);
+  const [preferences, setPreferences] =
+    useState<UserPreferences>(loadPreferences);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [token, setToken] = useState<string>(getStoredToken);
   const [authRequiredError, setAuthRequiredError] = useState(false);
@@ -149,6 +172,7 @@ export function App() {
 
   // Dialog states
   const [searchOpen, setSearchOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [createParentFolder, setCreateParentFolder] = useState<
@@ -161,6 +185,7 @@ export function App() {
     null,
   );
 
+  const resizeStartRef = useRef<{ x: number; width: number } | null>(null);
   const isDirty = activeDoc !== null && draftContent !== activeDoc.content;
 
   // Apply theme class
@@ -172,6 +197,82 @@ export function App() {
       // ignore
     }
   }, [theme]);
+
+  // Apply and persist typography + sidebar layout preferences
+  useEffect(() => {
+    applyPreferencesToDOM(preferences);
+    savePreferences(preferences);
+  }, [preferences]);
+
+  const updatePreferences = useCallback((patch: Partial<UserPreferences>) => {
+    setPreferences((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const resetPreferences = useCallback(() => {
+    setPreferences({ ...DEFAULT_PREFERENCES });
+    toastManager.add({
+      title: "已恢复默认设置",
+      description: "界面字体、文档字号及侧边栏宽度已重置",
+      type: "info",
+    });
+  }, []);
+
+  // Drag-to-resize sidebar divider
+  useEffect(() => {
+    if (!isResizingSidebar) return;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const start = resizeStartRef.current;
+      if (!start) return;
+      const viewportMax = Math.max(
+        SIDEBAR_MIN_WIDTH,
+        Math.floor(window.innerWidth * 0.55),
+      );
+      const maxWidth = Math.min(SIDEBAR_MAX_WIDTH, viewportMax);
+      const nextWidth = clamp(
+        start.width + (e.clientX - start.x),
+        SIDEBAR_MIN_WIDTH,
+        maxWidth,
+      );
+      setPreferences((prev) =>
+        prev.sidebarWidth === nextWidth
+          ? prev
+          : { ...prev, sidebarWidth: nextWidth },
+      );
+    };
+
+    const handlePointerUp = () => {
+      resizeStartRef.current = null;
+      setIsResizingSidebar(false);
+    };
+
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
+
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
+    };
+  }, [isResizingSidebar]);
+
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!sidebarOpen) return;
+    e.preventDefault();
+    resizeStartRef.current = {
+      x: e.clientX,
+      width: preferences.sidebarWidth,
+    };
+    setIsResizingSidebar(true);
+  };
 
   const handleUnauthorized = useCallback(() => {
     setAuthRequiredError(true);
@@ -507,11 +608,15 @@ export function App() {
       {/* Left Sidebar */}
       <div
         className={cn(
-          "h-full shrink-0 transition-[width] duration-200 ease-out",
-          sidebarOpen ? "w-72" : "w-0 overflow-hidden",
+          "h-full shrink-0 overflow-hidden",
+          !isResizingSidebar && "transition-[width] duration-200 ease-out",
         )}
+        style={{ width: sidebarOpen ? `${preferences.sidebarWidth}px` : "0px" }}
       >
-        <div className="h-full w-72">
+        <div
+          className="h-full"
+          style={{ width: `${preferences.sidebarWidth}px` }}
+        >
           <FileTreeSidebar
             docs={docs}
             activePath={activeDoc?.path ?? null}
@@ -531,6 +636,7 @@ export function App() {
             onRequestDeleteDoc={(path) => setDeleteTargetPath(path)}
             onOpenSearch={() => setSearchOpen(true)}
             onOpenAuth={() => setAuthDialogOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
             onReindex={() => void handleReindex()}
             onToggleTheme={() =>
               setTheme((prev) => (prev === "dark" ? "light" : "dark"))
@@ -538,6 +644,63 @@ export function App() {
           />
         </div>
       </div>
+
+      {/* Resizable Divider */}
+      {sidebarOpen && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖拽调整侧边栏宽度（双击恢复默认）"
+          aria-valuemin={SIDEBAR_MIN_WIDTH}
+          aria-valuemax={SIDEBAR_MAX_WIDTH}
+          aria-valuenow={preferences.sidebarWidth}
+          tabIndex={0}
+          title="拖拽调整宽度，双击恢复默认"
+          onPointerDown={handleResizePointerDown}
+          onDoubleClick={() =>
+            updatePreferences({ sidebarWidth: SIDEBAR_DEFAULT_WIDTH })
+          }
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft") {
+              e.preventDefault();
+              updatePreferences({
+                sidebarWidth: clamp(
+                  preferences.sidebarWidth - 16,
+                  SIDEBAR_MIN_WIDTH,
+                  SIDEBAR_MAX_WIDTH,
+                ),
+              });
+            } else if (e.key === "ArrowRight") {
+              e.preventDefault();
+              updatePreferences({
+                sidebarWidth: clamp(
+                  preferences.sidebarWidth + 16,
+                  SIDEBAR_MIN_WIDTH,
+                  SIDEBAR_MAX_WIDTH,
+                ),
+              });
+            }
+          }}
+          className="group relative z-20 flex w-px shrink-0 cursor-col-resize items-stretch justify-center bg-sidebar-border outline-none select-none focus-visible:bg-ring"
+        >
+          <span
+            className={cn(
+              "absolute inset-y-0 -left-1 -right-1 transition-colors",
+              isResizingSidebar
+                ? "bg-ring/20"
+                : "group-hover:bg-ring/12",
+            )}
+          />
+          <span
+            className={cn(
+              "pointer-events-none absolute inset-y-0 w-0.5 transition-colors",
+              isResizingSidebar
+                ? "bg-foreground/45"
+                : "bg-transparent group-hover:bg-foreground/25",
+            )}
+          />
+        </div>
+      )}
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col bg-background">
@@ -650,80 +813,101 @@ export function App() {
           </div>
 
           {/* Right Action Controls */}
-          {activeDoc && (
-            <div className="flex shrink-0 items-center gap-2">
-              <Tabs
-                value={viewMode}
-                onValueChange={(v) => setViewMode(v as ViewMode)}
-              >
-                <TabsList className="h-7.5">
-                  <TabsTab value="read" className="h-6.5 px-2.5 text-xs">
-                    <Eye className="size-3.5" />
-                    <span className="hidden sm:inline">阅读</span>
-                  </TabsTab>
-                  <TabsTab value="edit" className="h-6.5 px-2.5 text-xs">
-                    <PencilLine className="size-3.5" />
-                    <span className="hidden sm:inline">编辑</span>
-                  </TabsTab>
-                  <TabsTab value="source" className="h-6.5 px-2.5 text-xs">
-                    <Code2 className="size-3.5" />
-                    <span className="hidden md:inline">源码</span>
-                  </TabsTab>
-                </TabsList>
-              </Tabs>
+          <div className="flex shrink-0 items-center gap-2">
+            {activeDoc && (
+              <>
+                <Tabs
+                  value={viewMode}
+                  onValueChange={(v) => setViewMode(v as ViewMode)}
+                >
+                  <TabsList className="h-7.5">
+                    <TabsTab value="read" className="h-6.5 px-2.5 text-xs">
+                      <Eye className="size-3.5" />
+                      <span className="hidden sm:inline">阅读</span>
+                    </TabsTab>
+                    <TabsTab value="edit" className="h-6.5 px-2.5 text-xs">
+                      <PencilLine className="size-3.5" />
+                      <span className="hidden sm:inline">编辑</span>
+                    </TabsTab>
+                    <TabsTab value="source" className="h-6.5 px-2.5 text-xs">
+                      <Code2 className="size-3.5" />
+                      <span className="hidden md:inline">源码</span>
+                    </TabsTab>
+                  </TabsList>
+                </Tabs>
 
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      onClick={() => void loadDoc(activeDoc.path)}
-                      disabled={loadingDoc}
-                      aria-label="重新加载文档"
-                      className="text-muted-foreground hover:text-foreground"
-                    >
-                      <RefreshCw
-                        className={cn("size-3.5", loadingDoc && "animate-spin")}
-                      />
-                    </Button>
-                  }
-                />
-                <TooltipPopup>从磁盘重新加载最新内容</TooltipPopup>
-              </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        onClick={() => void loadDoc(activeDoc.path)}
+                        disabled={loadingDoc}
+                        aria-label="重新加载文档"
+                        className="text-muted-foreground hover:text-foreground"
+                      >
+                        <RefreshCw
+                          className={cn("size-3.5", loadingDoc && "animate-spin")}
+                        />
+                      </Button>
+                    }
+                  />
+                  <TooltipPopup>从磁盘重新加载最新内容</TooltipPopup>
+                </Tooltip>
 
-              <Button
-                size="xs"
-                variant={isDirty ? "default" : "outline"}
-                loading={saving}
-                disabled={!isDirty}
-                onClick={() => void handleSave()}
-              >
-                <Save className="size-3.5" />
-                <span>保存</span>
-                <Kbd className="ml-0.5 hidden h-4 bg-transparent px-1 text-[10px] opacity-75 sm:inline-flex">
-                  ⌘S
-                </Kbd>
-              </Button>
+                <Button
+                  size="xs"
+                  variant={isDirty ? "default" : "outline"}
+                  loading={saving}
+                  disabled={!isDirty}
+                  onClick={() => void handleSave()}
+                >
+                  <Save className="size-3.5" />
+                  <span>保存</span>
+                  <Kbd className="ml-0.5 hidden h-4 bg-transparent px-1 text-[10px] opacity-75 sm:inline-flex">
+                    ⌘S
+                  </Kbd>
+                </Button>
 
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      onClick={() => setDeleteTargetPath(activeDoc.path)}
-                      aria-label="删除文档"
-                      className="text-muted-foreground hover:text-destructive-foreground"
-                    >
-                      <Trash2 className="size-3.5" />
-                    </Button>
-                  }
-                />
-                <TooltipPopup>删除当前文档</TooltipPopup>
-              </Tooltip>
-            </div>
-          )}
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        onClick={() => setDeleteTargetPath(activeDoc.path)}
+                        aria-label="删除文档"
+                        className="text-muted-foreground hover:text-destructive-foreground"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    }
+                  />
+                  <TooltipPopup>删除当前文档</TooltipPopup>
+                </Tooltip>
+
+                <Separator orientation="vertical" className="h-4" />
+              </>
+            )}
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => setSettingsOpen(true)}
+                    aria-label="外观与排版设置"
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    <SlidersHorizontal className="size-3.5" />
+                  </Button>
+                }
+              />
+              <TooltipPopup>外观与排版设置</TooltipPopup>
+            </Tooltip>
+          </div>
         </header>
 
         {/* Document Surface or Empty Overview */}
@@ -901,6 +1085,14 @@ export function App() {
         onOpenChange={setSearchOpen}
         onSelectDoc={requestSelectDoc}
         onUnauthorized={handleUnauthorized}
+      />
+
+      <SettingsDialog
+        open={settingsOpen}
+        preferences={preferences}
+        onOpenChange={setSettingsOpen}
+        onChange={updatePreferences}
+        onReset={resetPreferences}
       />
 
       <CreateDocDialog

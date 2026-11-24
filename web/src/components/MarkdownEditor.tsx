@@ -83,7 +83,7 @@ export function MarkdownEditor({
             onChange={(e) => onChange(e.target.value)}
             spellCheck={false}
             placeholder="# 输入 Markdown 内容..."
-            className="min-h-[68vh] w-full flex-1 resize-none bg-transparent p-5 font-mono text-[13.5px] leading-7 text-foreground outline-none placeholder:text-muted-foreground/60"
+            className="md-source-editor min-h-[68vh] w-full flex-1 resize-none bg-transparent p-5 text-foreground outline-none placeholder:text-muted-foreground/60"
           />
         </div>
       </div>
