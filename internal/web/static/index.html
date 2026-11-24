@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>md-server</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --panel: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --danger: #dc2626;
+      --code-bg: #f1f5f9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: var(--text);
+      background: var(--bg);
+      height: 100vh;
+      display: flex;
+      overflow: hidden;
+    }
+    aside {
+      width: 310px;
+      min-width: 250px;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .brand {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .brand h1 { font-size: 16px; margin: 0; }
+    .badge {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #dbeafe;
+      color: #1e40af;
+    }
+    .badge.fts { background: #fef3c7; color: #92400e; }
+    .search-box {
+      padding: 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .row { display: flex; gap: 6px; }
+    input, select, button, textarea { font: inherit; }
+    input[type="text"], select {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      background: #fff;
+      color: var(--text);
+    }
+    input[type="text"] { flex: 1; min-width: 0; }
+    button {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      background: #fff;
+      cursor: pointer;
+      color: var(--text);
+    }
+    button:hover { background: #f1f5f9; }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.primary:hover { background: var(--accent-hover); }
+    button.danger { color: var(--danger); border-color: #fecaca; }
+    button.danger:hover { background: #fef2f2; }
+    .sidebar-actions {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      gap: 6px;
+    }
+    .sidebar-actions button { flex: 1; font-size: 13px; }
+    .list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+    }
+    .list-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      padding: 6px 8px;
+    }
+    .item {
+      padding: 8px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      margin-bottom: 2px;
+    }
+    .item:hover { background: #f1f5f9; }
+    .item.active { background: #eff6ff; color: var(--accent); }
+    .item-title { font-size: 13px; font-weight: 600; word-break: break-word; }
+    .item-sub { font-size: 11px; color: var(--muted); margin-top: 2px; word-break: break-all; }
+    .snippet {
+      font-size: 12px;
+      color: #334155;
+      margin-top: 4px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      height: 100%;
+    }
+    header.toolbar {
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .doc-path {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .toolbar-group { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .workspace {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+    }
+    textarea#editor {
+      flex: 1;
+      border: none;
+      resize: none;
+      padding: 20px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 14px;
+      line-height: 1.6;
+      background: #fff;
+      color: var(--text);
+      outline: none;
+    }
+    .preview {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 28px;
+      background: #fff;
+      border-left: 1px solid var(--border);
+      line-height: 1.7;
+    }
+    .preview pre {
+      background: var(--code-bg);
+      padding: 12px;
+      border-radius: 6px;
+      overflow-x: auto;
+    }
+    .preview code {
+      background: var(--code-bg);
+      padding: 2px 5px;
+      border-radius: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.9em;
+    }
+    .preview pre code { background: none; padding: 0; }
+    .preview blockquote {
+      margin: 0;
+      padding-left: 12px;
+      border-left: 3px solid #cbd5e1;
+      color: var(--muted);
+    }
+    .hidden { display: none !important; }
+    .status-bar {
+      padding: 6px 16px;
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+    }
+    .empty {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <h1>md-server</h1>
+      <span id="modeBadge" class="badge">检查中</span>
+    </div>
+    <div class="search-box">
+      <div class="row">
+        <input id="searchInput" type="text" placeholder="搜索文档（回车）..." />
+        <button id="searchBtn" class="primary">搜索</button>
+      </div>
+      <div class="row">
+        <select id="searchMode" style="flex:1">
+          <option value="hybrid">混合检索 (RRF)</option>
+          <option value="fts">全文检索 (BM25)</option>
+          <option value="vector">向量检索 (语义)</option>
+        </select>
+        <button id="clearSearchBtn" title="清除搜索">清除</button>
+      </div>
+    </div>
+    <div class="sidebar-actions">
+      <button id="newDocBtn" class="primary">+ 新建文档</button>
+      <button id="reindexBtn">重建索引</button>
+    </div>
+    <div class="list" id="sidebarList"></div>
+  </aside>
+
+  <main>
+    <header class="toolbar">
+      <div class="doc-path" id="currentPath">未选择文档</div>
+      <div class="toolbar-group">
+        <button id="viewSplitBtn">分屏</button>
+        <button id="viewEditBtn">编辑</button>
+        <button id="viewPreviewBtn">预览</button>
+        <button id="saveBtn" class="primary" disabled>保存 (Ctrl+S)</button>
+        <button id="deleteBtn" class="danger" disabled>删除</button>
+      </div>
+    </header>
+    <div id="emptyState" class="empty">从左侧选择一个 Markdown 文档，或点击“新建文档”。</div>
+    <div id="workspace" class="workspace hidden">
+      <textarea id="editor" spellcheck="false"></textarea>
+      <div id="preview" class="preview"></div>
+    </div>
+    <div class="status-bar">
+      <span id="statusText">就绪</span>
+      <span>MCP 端点: <code>/mcp</code></span>
+    </div>
+  </main>
+
+  <script>
+    const state = {
+      docs: [],
+      searchResult: null,
+      currentDoc: null,
+      dirty: false,
+      viewMode: 'split',
+      token: localStorage.getItem('md_server_token') || ''
+    };
+
+    const els = {
+      modeBadge: document.getElementById('modeBadge'),
+      searchInput: document.getElementById('searchInput'),
+      searchMode: document.getElementById('searchMode'),
+      searchBtn: document.getElementById('searchBtn'),
+      clearSearchBtn: document.getElementById('clearSearchBtn'),
+      newDocBtn: document.getElementById('newDocBtn'),
+      reindexBtn: document.getElementById('reindexBtn'),
+      sidebarList: document.getElementById('sidebarList'),
+      currentPath: document.getElementById('currentPath'),
+      emptyState: document.getElementById('emptyState'),
+      workspace: document.getElementById('workspace'),
+      editor: document.getElementById('editor'),
+      preview: document.getElementById('preview'),
+      saveBtn: document.getElementById('saveBtn'),
+      deleteBtn: document.getElementById('deleteBtn'),
+      statusText: document.getElementById('statusText'),
+      viewSplitBtn: document.getElementById('viewSplitBtn'),
+      viewEditBtn: document.getElementById('viewEditBtn'),
+      viewPreviewBtn: document.getElementById('viewPreviewBtn')
+    };
+
+    function setStatus(msg) { els.statusText.textContent = msg; }
+
+    async function api(url, opts = {}) {
+      const headers = Object.assign({}, opts.headers || {});
+      if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
+      if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+      const res = await fetch(url, Object.assign({}, opts, { headers }));
+      if (res.status === 401) {
+        const entered = prompt('服务端启用了鉴权，请输入 Bearer Token：');
+        if (entered) {
+          state.token = entered.trim();
+          localStorage.setItem('md_server_token', state.token);
+          return api(url, opts);
+        }
+        throw new Error('需要鉴权 Token');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function renderMarkdown(md) {
+      const lines = md.replace(/\r\n/g, '\n').split('\n');
+      let out = [], inCode = false, codeLines = [], inList = false;
+      const inline = (t) => escapeHtml(t)
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+      const closeList = () => { if (inList) { out.push('</ul>'); inList = false; } };
+
+      for (const line of lines) {
+        if (line.trim().startsWith('```')) {
+          closeList();
+          if (inCode) {
+            out.push('<pre><code>' + escapeHtml(codeLines.join('\n')) + '</code></pre>');
+            codeLines = [];
+            inCode = false;
+          } else {
+            inCode = true;
+          }
+          continue;
+        }
+        if (inCode) { codeLines.push(line); continue; }
+        const h = line.match(/^(#{1,6})\s+(.*)$/);
+        if (h) {
+          closeList();
+          const lvl = h[1].length;
+          out.push(`<h${lvl}>${inline(h[2])}</h${lvl}>`);
+          continue;
+        }
+        if (line.match(/^\s*[-*]\s+/)) {
+          if (!inList) { out.push('<ul>'); inList = true; }
+          out.push('<li>' + inline(line.replace(/^\s*[-*]\s+/, '')) + '</li>');
+          continue;
+        }
+        closeList();
+        if (line.trim().startsWith('> ')) {
+          out.push('<blockquote>' + inline(line.trim().slice(2)) + '</blockquote>');
+        } else if (line.trim() === '') {
+          out.push('');
+        } else {
+          out.push('<p>' + inline(line) + '</p>');
+        }
+      }
+      closeList();
+      if (inCode) out.push('<pre><code>' + escapeHtml(codeLines.join('\n')) + '</code></pre>');
+      return out.join('\n');
+    }
+
+    function applyViewMode() {
+      els.editor.classList.toggle('hidden', state.viewMode === 'preview');
+      els.preview.classList.toggle('hidden', state.viewMode === 'edit');
+    }
+
+    function renderSidebar() {
+      els.sidebarList.innerHTML = '';
+      if (state.searchResult) {
+        const header = document.createElement('div');
+        header.className = 'list-title';
+        const modeLabel = state.searchResult.effective_mode;
+        header.textContent = `搜索结果 (${state.searchResult.hits.length} 条 · ${modeLabel})`;
+        els.sidebarList.appendChild(header);
+        if (state.searchResult.notice) {
+          const note = document.createElement('div');
+          note.className = 'item-sub';
+          note.style.padding = '0 8px 6px';
+          note.textContent = state.searchResult.notice;
+          els.sidebarList.appendChild(note);
+        }
+        for (const hit of state.searchResult.hits) {
+          const div = document.createElement('div');
+          div.className = 'item' + (state.currentDoc && state.currentDoc.path === hit.doc_path ? ' active' : '');
+          div.innerHTML = `
+            <div class="item-title">${escapeHtml(hit.doc_path)}</div>
+            <div class="item-sub">${escapeHtml(hit.heading || '')} · L${hit.start_line}-${hit.end_line} · score ${Number(hit.score).toFixed(3)}</div>
+            <div class="snippet">${escapeHtml(hit.content)}</div>`;
+          div.onclick = () => openDoc(hit.doc_path);
+          els.sidebarList.appendChild(div);
+        }
+        return;
+      }
+
+      const header = document.createElement('div');
+      header.className = 'list-title';
+      header.textContent = `文档列表 (${state.docs.length})`;
+      els.sidebarList.appendChild(header);
+
+      for (const doc of state.docs) {
+        const div = document.createElement('div');
+        div.className = 'item' + (state.currentDoc && state.currentDoc.path === doc.path ? ' active' : '');
+        div.innerHTML = `
+          <div class="item-title">${escapeHtml(doc.title)}</div>
+          <div class="item-sub">${escapeHtml(doc.path)}</div>`;
+        div.onclick = () => openDoc(doc.path);
+        els.sidebarList.appendChild(div);
+      }
+    }
+
+    async function loadHealth() {
+      const h = await api('/api/health');
+      if (h.embedding_enabled) {
+        els.modeBadge.textContent = '全文 + 向量';
+        els.modeBadge.className = 'badge';
+      } else {
+        els.modeBadge.textContent = '仅全文';
+        els.modeBadge.className = 'badge fts';
+      }
+    }
+
+    async function loadDocs() {
+      const data = await api('/api/docs');
+      state.docs = data.documents || [];
+      renderSidebar();
+    }
+
+    async function openDoc(path) {
+      if (state.dirty && !confirm('当前文档有未保存修改，确定切换吗？')) return;
+      const doc = await api('/api/doc?path=' + encodeURIComponent(path));
+      state.currentDoc = doc;
+      state.dirty = false;
+      els.currentPath.textContent = doc.path;
+      els.editor.value = doc.content;
+      els.preview.innerHTML = renderMarkdown(doc.content);
+      els.emptyState.classList.add('hidden');
+      els.workspace.classList.remove('hidden');
+      els.saveBtn.disabled = false;
+      els.deleteBtn.disabled = false;
+      applyViewMode();
+      renderSidebar();
+      setStatus('已打开 ' + doc.path);
+    }
+
+    async function saveDoc() {
+      if (!state.currentDoc) return;
+      try {
+        const updated = await api('/api/doc', {
+          method: 'PUT',
+          body: JSON.stringify({
+            path: state.currentDoc.path,
+            content: els.editor.value,
+            expected_hash: state.currentDoc.hash
+          })
+        });
+        state.currentDoc = updated;
+        state.dirty = false;
+        setStatus('已保存 ' + updated.path + '（异步更新索引中）');
+        await loadDocs();
+      } catch (e) {
+        setStatus('保存失败: ' + e.message);
+        alert('保存失败: ' + e.message);
+      }
+    }
+
+    async function createDoc() {
+      const p = prompt('请输入新文档相对路径（必须以 .md 结尾，例如 notes/hello.md）：');
+      if (!p) return;
+      try {
+        const doc = await api('/api/doc', {
+          method: 'POST',
+          body: JSON.stringify({ path: p.trim(), content: '# ' + p.trim().split('/').pop().replace(/\.md$/i, '') + '\n\n' })
+        });
+        state.searchResult = null;
+        await loadDocs();
+        await openDoc(doc.path);
+        setStatus('已创建 ' + doc.path);
+      } catch (e) {
+        alert('创建失败: ' + e.message);
+      }
+    }
+
+    async function deleteDoc() {
+      if (!state.currentDoc) return;
+      if (!confirm('确定删除 ' + state.currentDoc.path + ' 吗？')) return;
+      try {
+        await api('/api/doc?path=' + encodeURIComponent(state.currentDoc.path), { method: 'DELETE' });
+        const deleted = state.currentDoc.path;
+        state.currentDoc = null;
+        state.dirty = false;
+        els.currentPath.textContent = '未选择文档';
+        els.workspace.classList.add('hidden');
+        els.emptyState.classList.remove('hidden');
+        els.saveBtn.disabled = true;
+        els.deleteBtn.disabled = true;
+        await loadDocs();
+        setStatus('已删除 ' + deleted);
+      } catch (e) {
+        alert('删除失败: ' + e.message);
+      }
+    }
+
+    async function doSearch() {
+      const q = els.searchInput.value.trim();
+      if (!q) { state.searchResult = null; renderSidebar(); return; }
+      try {
+        setStatus('搜索中...');
+        const mode = els.searchMode.value;
+        state.searchResult = await api(`/api/search?q=${encodeURIComponent(q)}&mode=${encodeURIComponent(mode)}&top_k=20`);
+        renderSidebar();
+        setStatus(`搜索完成：${state.searchResult.hits.length} 条命中`);
+      } catch (e) {
+        setStatus('搜索失败: ' + e.message);
+        alert('搜索失败: ' + e.message);
+      }
+    }
+
+    els.editor.addEventListener('input', () => {
+      state.dirty = true;
+      els.preview.innerHTML = renderMarkdown(els.editor.value);
+      setStatus('未保存修改');
+    });
+    els.saveBtn.onclick = saveDoc;
+    els.newDocBtn.onclick = createDoc;
+    els.deleteBtn.onclick = deleteDoc;
+    els.searchBtn.onclick = doSearch;
+    els.searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+    els.clearSearchBtn.onclick = () => { els.searchInput.value = ''; state.searchResult = null; renderSidebar(); };
+    els.reindexBtn.onclick = async () => {
+      try {
+        setStatus('正在增量同步全部文档索引...');
+        const r = await api('/api/reindex', { method: 'POST' });
+        setStatus(`同步完成：共 ${r.total_docs} 篇（更新 ${r.updated_docs}，未变 ${r.unchanged_docs}，清理 ${r.deleted_docs}，向量复用 ${r.vectors_reused} / 新算 ${r.vectors_computed}）`);
+      } catch (e) {
+        alert('重建索引失败: ' + e.message);
+      }
+    };
+    els.viewSplitBtn.onclick = () => { state.viewMode = 'split'; applyViewMode(); };
+    els.viewEditBtn.onclick = () => { state.viewMode = 'edit'; applyViewMode(); };
+    els.viewPreviewBtn.onclick = () => { state.viewMode = 'preview'; applyViewMode(); };
+
+    window.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveDoc();
+      }
+    });
+
+    (async () => {
+      try {
+        await loadHealth();
+        await loadDocs();
+      } catch (e) {
+        setStatus('初始化失败: ' + e.message);
+      }
+    })();
+  </script>
+</body>
+</html>

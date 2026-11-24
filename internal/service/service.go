@@ -1,0 +1,185 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"md-server/internal/embedding"
+	"md-server/internal/index"
+	"md-server/internal/storage"
+)
+
+type SearchResponse struct {
+	Query         string            `json:"query"`
+	RequestedMode index.SearchMode  `json:"requested_mode"`
+	EffectiveMode index.SearchMode  `json:"effective_mode"`
+	Notice        string            `json:"notice,omitempty"`
+	Hits          []index.SearchHit `json:"hits"`
+}
+
+type StatusInfo struct {
+	DocsDir          string `json:"docs_dir"`
+	DocumentCount    int    `json:"document_count"`
+	EmbeddingEnabled bool   `json:"embedding_enabled"`
+	EmbeddingDim     int    `json:"embedding_dim"`
+}
+
+type Service struct {
+	store    *storage.Store
+	engine   index.Engine
+	embedder embedding.Embedder
+	worker   *index.Worker
+}
+
+func New(store *storage.Store, engine index.Engine, embedder embedding.Embedder, worker *index.Worker) *Service {
+	return &Service{
+		store:    store,
+		engine:   engine,
+		embedder: embedder,
+		worker:   worker,
+	}
+}
+
+func (s *Service) ListDocs(prefix string) ([]storage.DocumentMeta, error) {
+	return s.store.List(prefix)
+}
+
+func (s *Service) ReadDoc(path string) (*storage.Document, error) {
+	return s.store.Read(path)
+}
+
+func (s *Service) CreateDoc(path, content string) (*storage.Document, error) {
+	doc, err := s.store.Create(path, content)
+	if err != nil {
+		return nil, err
+	}
+	if s.worker != nil {
+		s.worker.EnqueueUpsert(doc.Path)
+	}
+	return doc, nil
+}
+
+func (s *Service) SaveDoc(path, content, expectedHash string) (*storage.Document, error) {
+	doc, err := s.store.Save(path, content, expectedHash)
+	if err != nil {
+		return nil, err
+	}
+	if s.worker != nil {
+		s.worker.EnqueueUpsert(doc.Path)
+	}
+	return doc, nil
+}
+
+func (s *Service) EditDoc(path, oldStr, newStr string, replaceAll bool) (*storage.Document, error) {
+	doc, err := s.store.Edit(path, oldStr, newStr, replaceAll)
+	if err != nil {
+		return nil, err
+	}
+	if s.worker != nil {
+		s.worker.EnqueueUpsert(doc.Path)
+	}
+	return doc, nil
+}
+
+func (s *Service) DeleteDoc(path string) error {
+	norm, err := s.store.NormalizePath(path)
+	if err != nil {
+		return err
+	}
+	if err := s.store.Delete(norm); err != nil {
+		return err
+	}
+	if s.worker != nil {
+		s.worker.EnqueueDelete(norm)
+	}
+	return nil
+}
+
+func (s *Service) Search(ctx context.Context, req index.SearchRequest) (*SearchResponse, error) {
+	req.Query = strings.TrimSpace(req.Query)
+	if req.Query == "" {
+		return nil, errors.New("search query must not be empty")
+	}
+	if req.TopK <= 0 {
+		req.TopK = 10
+	}
+	if req.TopK > 50 {
+		req.TopK = 50
+	}
+	if req.Mode == "" {
+		req.Mode = index.SearchModeHybrid
+	}
+
+	requestedMode := req.Mode
+	effectiveMode := req.Mode
+	var (
+		queryVec []float32
+		notice   string
+	)
+
+	needsVector := req.Mode == index.SearchModeVector || req.Mode == index.SearchModeHybrid
+	if needsVector {
+		if s.embedder == nil || !s.embedder.Enabled() {
+			if req.Mode == index.SearchModeVector {
+				return nil, errors.New("vector search is unavailable: EMBEDDING_API_KEY is not configured")
+			}
+			effectiveMode = index.SearchModeFTS
+			notice = "embedding disabled; fell back to full-text search"
+		} else {
+			vecs, err := s.embedder.Embed(ctx, []string{req.Query})
+			if err != nil {
+				if req.Mode == index.SearchModeVector {
+					return nil, fmt.Errorf("embed query: %w", err)
+				}
+				effectiveMode = index.SearchModeFTS
+				notice = fmt.Sprintf("embedding request failed (%v); fell back to full-text search", err)
+			} else if len(vecs) > 0 {
+				queryVec = vecs[0]
+			}
+		}
+	}
+
+	req.Mode = effectiveMode
+	hits, err := s.engine.Search(ctx, req, queryVec)
+	if err != nil {
+		return nil, err
+	}
+	if hits == nil {
+		hits = []index.SearchHit{}
+	}
+
+	return &SearchResponse{
+		Query:         req.Query,
+		RequestedMode: requestedMode,
+		EffectiveMode: effectiveMode,
+		Notice:        notice,
+		Hits:          hits,
+	}, nil
+}
+
+func (s *Service) ReindexAll(ctx context.Context) (index.SyncStats, error) {
+	if s.worker == nil {
+		return index.SyncStats{}, errors.New("index worker is not configured")
+	}
+	return s.worker.SyncAll(ctx)
+}
+
+func (s *Service) Status() (StatusInfo, error) {
+	docs, err := s.store.List("")
+	if err != nil {
+		return StatusInfo{}, err
+	}
+	enabled := s.embedder != nil && s.embedder.Enabled()
+	dim := 0
+	if s.embedder != nil {
+		dim = s.embedder.Dimension()
+	}
+	return StatusInfo{
+		DocsDir:          s.store.RootDir(),
+		DocumentCount:    len(docs),
+		EmbeddingEnabled: enabled,
+		EmbeddingDim:     dim,
+	}, nil
+}

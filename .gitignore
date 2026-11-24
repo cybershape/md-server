@@ -1,0 +1,44 @@
+# Go build & test artifacts
+/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# Runtime data & downloaded native zvec library
+/data/
+/lib/
+
+# Environment files & secrets
+.env
+.env.*
+!.env.example
+
+# Frontend (React / Vite / TypeScript / pnpm)
+node_modules/
+/web/dist/
+/web/dist-ssr/
+*.tsbuildinfo
+*.local
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Editor & OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*.swo
+*~
