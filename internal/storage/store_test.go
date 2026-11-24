@@ -2,6 +2,9 @@ package storage
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -55,5 +58,44 @@ func TestStoreCRUDAndPathSafety(t *testing.T) {
 	}
 	if _, err := store.Read("notes/hello.md"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+}
+
+func TestStoreListFolders(t *testing.T) {
+	root := t.TempDir()
+	store, err := New(root)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if _, err := store.Create("root.md", "# Root\n"); err != nil {
+		t.Fatalf("Create root.md: %v", err)
+	}
+	if _, err := store.Create("notes/daily/2026.md", "# Daily\n"); err != nil {
+		t.Fatalf("Create nested: %v", err)
+	}
+	if _, err := store.Create("notes-archive/old.md", "# Old\n"); err != nil {
+		t.Fatalf("Create archive: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".hidden", "sub"), 0o755); err != nil {
+		t.Fatalf("mkdir hidden: %v", err)
+	}
+
+	folders, err := store.ListFolders("")
+	if err != nil {
+		t.Fatalf("ListFolders: %v", err)
+	}
+	wantAll := []string{"notes", "notes-archive", "notes/daily"}
+	if !reflect.DeepEqual(folders, wantAll) {
+		t.Fatalf("ListFolders(\"\") = %v, want %v", folders, wantAll)
+	}
+
+	filtered, err := store.ListFolders("notes/")
+	if err != nil {
+		t.Fatalf("ListFolders(notes/): %v", err)
+	}
+	wantFiltered := []string{"notes", "notes/daily"}
+	if !reflect.DeepEqual(filtered, wantFiltered) {
+		t.Fatalf("ListFolders(\"notes/\") = %v, want %v", filtered, wantFiltered)
 	}
 }

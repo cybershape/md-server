@@ -70,15 +70,31 @@ func resolveWebDir(webDir string) string {
 	if trimmed == "" {
 		return ""
 	}
-	absDir, err := filepath.Abs(trimmed)
-	if err != nil {
-		return ""
+
+	candidates := []string{trimmed}
+	if !filepath.IsAbs(trimmed) {
+		if exePath, err := os.Executable(); err == nil {
+			if resolved, symErr := filepath.EvalSymlinks(exePath); symErr == nil {
+				exePath = resolved
+			}
+			exeDir := filepath.Dir(exePath)
+			candidates = append(candidates,
+				filepath.Join(exeDir, trimmed),
+				filepath.Join(exeDir, "..", trimmed),
+			)
+		}
 	}
-	info, err := os.Stat(filepath.Join(absDir, "index.html"))
-	if err != nil || info.IsDir() {
-		return ""
+
+	for _, c := range candidates {
+		absDir, err := filepath.Abs(c)
+		if err != nil {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(absDir, "index.html")); err == nil && !info.IsDir() {
+			return absDir
+		}
 	}
-	return absDir
+	return ""
 }
 
 func newSPAFileServer(dir string) http.Handler {

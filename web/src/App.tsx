@@ -77,10 +77,12 @@ import {
   applyPreferencesToDOM,
   clamp,
   DEFAULT_PREFERENCES,
+  loadExpandedFolders,
   loadPreferences,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  saveExpandedFolders,
   savePreferences,
   type UserPreferences,
 } from "@/lib/preferences";
@@ -157,9 +159,13 @@ export function App() {
 
   const [docs, setDocs] = useState<DocumentMeta[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(true);
-  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
-    () => new Set(),
+  const [hasSavedFolderState] = useState<boolean>(
+    () => loadExpandedFolders() !== null,
   );
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
+    () => loadExpandedFolders() ?? new Set(),
+  );
+  const folderStateReadyRef = useRef(hasSavedFolderState);
 
   const [activeDoc, setActiveDoc] = useState<Document | null>(null);
   const [draftContent, setDraftContent] = useState("");
@@ -203,6 +209,12 @@ export function App() {
     applyPreferencesToDOM(preferences);
     savePreferences(preferences);
   }, [preferences]);
+
+  // Persist sidebar folder open/collapsed state whenever it changes
+  useEffect(() => {
+    if (!folderStateReadyRef.current) return;
+    saveExpandedFolders(expandedFolders);
+  }, [expandedFolders]);
 
   const updatePreferences = useCallback((patch: Partial<UserPreferences>) => {
     setPreferences((prev) => ({ ...prev, ...patch }));
@@ -280,7 +292,7 @@ export function App() {
   }, []);
 
   const loadDoc = useCallback(
-    async (docPath: string, nextMode?: ViewMode) => {
+    async (docPath: string, nextMode?: ViewMode, expandAncestors = true) => {
       setLoadingDoc(true);
       try {
         const doc = await api.readDoc(docPath);
@@ -291,15 +303,18 @@ export function App() {
           setViewMode(nextMode);
         }
         syncDocToURL(doc.path);
-        const ancestors = ancestorFolders(doc.path);
-        if (ancestors.length > 0) {
-          setExpandedFolders((prev) => {
-            const next = new Set(prev);
-            for (const folder of ancestors) {
-              next.add(folder);
-            }
-            return next;
-          });
+        if (expandAncestors) {
+          const ancestors = ancestorFolders(doc.path);
+          if (ancestors.length > 0) {
+            folderStateReadyRef.current = true;
+            setExpandedFolders((prev) => {
+              const next = new Set(prev);
+              for (const folder of ancestors) {
+                next.add(folder);
+              }
+              return next;
+            });
+          }
         }
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
@@ -329,20 +344,23 @@ export function App() {
         setDocs(list);
         setAuthRequiredError(false);
 
-        // Auto-expand top-level folders on initial load for immediate clarity
+        // Auto-expand top-level folders only on first visit when no saved state exists
         if (autoOpenInitial) {
-          const topFolders = new Set<string>();
-          for (const d of list) {
-            const firstSlash = d.path.indexOf("/");
-            if (firstSlash > 0) {
-              topFolders.add(d.path.slice(0, firstSlash));
+          if (!folderStateReadyRef.current) {
+            const topFolders = new Set<string>();
+            for (const d of list) {
+              const firstSlash = d.path.indexOf("/");
+              if (firstSlash > 0) {
+                topFolders.add(d.path.slice(0, firstSlash));
+              }
             }
+            folderStateReadyRef.current = true;
+            setExpandedFolders(topFolders);
           }
-          setExpandedFolders(topFolders);
 
           const urlDoc = getInitialDocFromURL();
           if (urlDoc && list.some((d) => d.path === urlDoc)) {
-            await loadDoc(urlDoc);
+            await loadDoc(urlDoc, undefined, false);
           }
         }
       } catch (err) {
@@ -462,6 +480,7 @@ export function App() {
   );
 
   const handleToggleFolder = useCallback((folderPath: string) => {
+    folderStateReadyRef.current = true;
     setExpandedFolders((prev) => {
       const next = new Set(prev);
       if (next.has(folderPath)) {
@@ -471,6 +490,11 @@ export function App() {
       }
       return next;
     });
+  }, []);
+
+  const handleSetExpandedFolders = useCallback((paths: Set<string>) => {
+    folderStateReadyRef.current = true;
+    setExpandedFolders(paths);
   }, []);
 
   const handleCreateDoc = async (docPath: string, initialContent: string) => {
@@ -627,7 +651,7 @@ export function App() {
             reindexing={reindexing}
             theme={theme}
             onToggleFolder={handleToggleFolder}
-            onSetExpandedFolders={setExpandedFolders}
+            onSetExpandedFolders={handleSetExpandedFolders}
             onSelectDoc={requestSelectDoc}
             onRequestCreateDoc={(folder) => {
               setCreateParentFolder(folder);

@@ -118,6 +118,32 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
 
 const PREFS_STORAGE_KEY = "md_server_preferences";
 const SIDEBAR_WIDTH_KEY = "md_server_sidebar_width";
+const EXPANDED_FOLDERS_KEY = "md_server_expanded_folders";
+
+export function loadExpandedFolders(): Set<string> | null {
+  try {
+    const raw = localStorage.getItem(EXPANDED_FOLDERS_KEY);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return new Set(
+      parsed.filter((item): item is string => typeof item === "string"),
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function saveExpandedFolders(folders: Set<string>): void {
+  try {
+    localStorage.setItem(
+      EXPANDED_FOLDERS_KEY,
+      JSON.stringify(Array.from(folders).sort()),
+    );
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
 
 export function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;

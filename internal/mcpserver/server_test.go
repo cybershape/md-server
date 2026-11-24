@@ -2,7 +2,9 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -54,14 +56,14 @@ func TestMCPStreamableHTTPTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 7 {
-		t.Fatalf("expected 7 MCP tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != 8 {
+		t.Fatalf("expected 8 MCP tools, got %d", len(tools.Tools))
 	}
 
 	callRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "create_document",
 		Arguments: map[string]any{
-			"path":    "notes/mcp.md",
+			"path":    "notes/sub/mcp.md",
 			"content": "# MCP\n\nCreated over Streamable HTTP.\n",
 		},
 	})
@@ -72,11 +74,34 @@ func TestMCPStreamableHTTPTools(t *testing.T) {
 		t.Fatalf("create_document returned tool error: %+v", callRes.Content)
 	}
 
-	doc, err := store.Read("notes/mcp.md")
+	doc, err := store.Read("notes/sub/mcp.md")
 	if err != nil {
 		t.Fatalf("store.Read: %v", err)
 	}
 	if doc.Title != "MCP" {
 		t.Fatalf("unexpected doc title: %q", doc.Title)
+	}
+
+	foldersRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_folders",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("CallTool list_folders: %v", err)
+	}
+	if foldersRes.IsError {
+		t.Fatalf("list_folders returned tool error: %+v", foldersRes.Content)
+	}
+	raw, err := json.Marshal(foldersRes.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	var out listFoldersOutput
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal list_folders output: %v (raw=%s)", err, string(raw))
+	}
+	wantFolders := []string{"notes", "notes/sub"}
+	if !reflect.DeepEqual(out.Folders, wantFolders) {
+		t.Fatalf("list_folders = %v, want %v", out.Folders, wantFolders)
 	}
 }

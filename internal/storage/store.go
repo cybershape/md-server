@@ -156,6 +156,47 @@ func (s *Store) List(prefix string) ([]DocumentMeta, error) {
 	return docs, nil
 }
 
+func (s *Store) ListFolders(prefix string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	normPrefix := strings.Trim(strings.ReplaceAll(strings.TrimSpace(prefix), "\\", "/"), "/")
+
+	var folders []string
+	err := filepath.WalkDir(s.rootDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if p == s.rootDir {
+			return nil
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") {
+			return filepath.SkipDir
+		}
+
+		rel, err := filepath.Rel(s.rootDir, p)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
+		if normPrefix != "" && relSlash != normPrefix && !strings.HasPrefix(relSlash, normPrefix+"/") {
+			return nil
+		}
+
+		folders = append(folders, relSlash)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk docs folders: %w", err)
+	}
+
+	sort.Strings(folders)
+	return folders, nil
+}
+
 func (s *Store) Read(rawPath string) (*Document, error) {
 	relPath, err := s.NormalizePath(rawPath)
 	if err != nil {

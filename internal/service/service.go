@@ -46,6 +46,10 @@ func (s *Service) ListDocs(prefix string) ([]storage.DocumentMeta, error) {
 	return s.store.List(prefix)
 }
 
+func (s *Service) ListFolders(prefix string) ([]string, error) {
+	return s.store.ListFolders(prefix)
+}
+
 func (s *Service) ReadDoc(path string) (*storage.Document, error) {
 	return s.store.Read(path)
 }

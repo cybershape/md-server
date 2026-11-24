@@ -82,6 +82,13 @@ make build
 # 同时编译前端与后端
 make build-all
 
+# 编译最新版本并连同依赖（zvec 动态库、web/dist）安装到 /usr/local/md-server/
+# 编译阶段以当前用户执行，仅在写入目标目录无权限时自动使用 sudo
+make install
+
+# 仅复制已编译产物到目标目录（不触发重新编译）
+make install-only
+
 # 运行单元测试（不依赖原生动态库）
 make test
 

@@ -54,6 +54,14 @@ type listDocsOutput struct {
 	Documents []storage.DocumentMeta `json:"documents"`
 }
 
+type listFoldersInput struct {
+	Prefix string `json:"prefix,omitempty" jsonschema:"Optional relative folder prefix filter (e.g. 'projects' or 'projects/')"`
+}
+
+type listFoldersOutput struct {
+	Folders []string `json:"folders"`
+}
+
 type pathInput struct {
 	Path string `json:"path" jsonschema:"Relative markdown path ending with .md (e.g. 'notes/design.md')"`
 }
@@ -88,6 +96,20 @@ type searchDocsInput struct {
 }
 
 func (s *Server) registerTools() {
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "list_folders",
+		Description: "List all folders (directories only, without documents) stored on the server, optionally filtered by path prefix.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in listFoldersInput) (*mcp.CallToolResult, listFoldersOutput, error) {
+		folders, err := s.svc.ListFolders(in.Prefix)
+		if err != nil {
+			return nil, listFoldersOutput{}, err
+		}
+		if folders == nil {
+			folders = []string{}
+		}
+		return nil, listFoldersOutput{Folders: folders}, nil
+	})
+
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "list_documents",
 		Description: "List Markdown documents stored on the server, optionally filtered by path prefix.",

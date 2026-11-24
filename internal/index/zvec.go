@@ -806,6 +806,18 @@ func configureLibraryPath(explicit string) {
 		filepath.Join("lib", runtime.GOOS+"_"+runtime.GOARCH, libName),
 		filepath.Join("lib", libName),
 	}
+	if exePath, err := os.Executable(); err == nil {
+		if resolved, symErr := filepath.EvalSymlinks(exePath); symErr == nil {
+			exePath = resolved
+		}
+		exeDir := filepath.Dir(exePath)
+		candidates = append(candidates,
+			filepath.Join(exeDir, "lib", runtime.GOOS+"_"+runtime.GOARCH, libName),
+			filepath.Join(exeDir, "lib", libName),
+			filepath.Join(exeDir, "..", "lib", runtime.GOOS+"_"+runtime.GOARCH, libName),
+			filepath.Join(exeDir, "..", "lib", libName),
+		)
+	}
 	for _, c := range candidates {
 		if abs, err := filepath.Abs(c); err == nil {
 			if _, statErr := os.Stat(abs); statErr == nil {
