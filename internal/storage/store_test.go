@@ -77,8 +77,19 @@ func TestStoreListFolders(t *testing.T) {
 	if _, err := store.Create("notes-archive/old.md", "# Old\n"); err != nil {
 		t.Fatalf("Create archive: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Join(root, ".hidden", "sub"), 0o755); err != nil {
-		t.Fatalf("mkdir hidden: %v", err)
+	for _, rel := range []string{"empty/sub", "notes/empty"} {
+		if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, rel := range []string{"assets/readme.txt", "hidden-only/.draft.md", "hidden-only/.private/draft.md"} {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("not a listed document"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	folders, err := store.ListFolders("")
@@ -97,5 +108,9 @@ func TestStoreListFolders(t *testing.T) {
 	wantFiltered := []string{"notes", "notes/daily"}
 	if !reflect.DeepEqual(filtered, wantFiltered) {
 		t.Fatalf("ListFolders(\"notes/\") = %v, want %v", filtered, wantFiltered)
+	}
+
+	if empty, err := store.ListFolders("notes/empty"); err != nil || len(empty) != 0 {
+		t.Fatalf("ListFolders(\"notes/empty\") = %v, %v; want no folders", empty, err)
 	}
 }

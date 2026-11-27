@@ -98,7 +98,7 @@ type searchDocsInput struct {
 func (s *Server) registerTools() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "list_folders",
-		Description: "List all folders (directories only, without documents) stored on the server, optionally filtered by path prefix.",
+		Description: "List folders containing Markdown documents directly or in subfolders, optionally filtered by path prefix. Empty folders are omitted.",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listFoldersInput) (*mcp.CallToolResult, listFoldersOutput, error) {
 		folders, err := s.svc.ListFolders(in.Prefix)
 		if err != nil {

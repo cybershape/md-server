@@ -162,7 +162,7 @@ func (s *Store) ListFolders(prefix string) ([]string, error) {
 
 	normPrefix := strings.Trim(strings.ReplaceAll(strings.TrimSpace(prefix), "\\", "/"), "/")
 
-	var folders []string
+	folderSet := make(map[string]struct{})
 	err := filepath.WalkDir(s.rootDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -170,29 +170,37 @@ func (s *Store) ListFolders(prefix string) ([]string, error) {
 		if p == s.rootDir {
 			return nil
 		}
-		if !d.IsDir() {
+		name := d.Name()
+		if strings.HasPrefix(name, ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		if strings.HasPrefix(d.Name(), ".") {
-			return filepath.SkipDir
+		if !d.Type().IsRegular() || !strings.HasSuffix(strings.ToLower(name), ".md") {
+			return nil
 		}
 
 		rel, err := filepath.Rel(s.rootDir, p)
 		if err != nil {
 			return err
 		}
-		relSlash := filepath.ToSlash(rel)
-		if normPrefix != "" && relSlash != normPrefix && !strings.HasPrefix(relSlash, normPrefix+"/") {
-			return nil
+		for folder := path.Dir(filepath.ToSlash(rel)); folder != "."; folder = path.Dir(folder) {
+			if normPrefix != "" && folder != normPrefix && !strings.HasPrefix(folder, normPrefix+"/") {
+				break
+			}
+			folderSet[folder] = struct{}{}
 		}
-
-		folders = append(folders, relSlash)
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("walk docs folders: %w", err)
 	}
 
+	var folders []string
+	for folder := range folderSet {
+		folders = append(folders, folder)
+	}
 	sort.Strings(folders)
 	return folders, nil
 }
