@@ -3,9 +3,13 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -33,6 +37,60 @@ func (noopEngine) Search(context.Context, index.SearchRequest, []float32) ([]ind
 }
 func (noopEngine) Close() error { return nil }
 
+type moveIndexEngine struct {
+	noopEngine
+	paths map[string]bool
+}
+
+func (e *moveIndexEngine) ApplyChunkDiff(_ context.Context, _ []string, upserting []index.IndexedChunk) error {
+	for _, chunk := range upserting {
+		e.paths[chunk.DocPath] = true
+	}
+	return nil
+}
+
+func (e *moveIndexEngine) DeleteDocument(_ context.Context, docPath string) error {
+	delete(e.paths, docPath)
+	return nil
+}
+
+func TestMoveDocumentRefreshesIndex(t *testing.T) {
+	store, err := storage.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const source = "notes/move.md"
+	const destination = "archive/move.md"
+	if _, err := store.Create(source, "# Move\n\nDocument to archive."); err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		engine := &moveIndexEngine{paths: make(map[string]bool)}
+		embedder := embedding.NewNoop(4)
+		const debounce = time.Second
+		worker := index.NewWorker(store, engine, embedder, 1000, 1, debounce, 1, nil)
+		if _, err := worker.IndexNow(t.Context(), source); err != nil {
+			t.Fatal(err)
+		}
+		if !engine.paths[source] {
+			t.Fatalf("source was not indexed: %v", engine.paths)
+		}
+		worker.Start(t.Context())
+		defer worker.Close()
+
+		svc := service.New(store, engine, embedder, worker)
+		if _, err := svc.MoveDoc(" notes\\move.md ", destination); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(debounce)
+		synctest.Wait()
+		if len(engine.paths) != 1 || !engine.paths[destination] {
+			t.Fatalf("indexed paths after move = %v, want only %q", engine.paths, destination)
+		}
+	})
+}
+
 func TestMCPStreamableHTTPTools(t *testing.T) {
 	store, err := storage.New(t.TempDir())
 	if err != nil {
@@ -56,14 +114,25 @@ func TestMCPStreamableHTTPTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 8 {
-		t.Fatalf("expected 8 MCP tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != 9 {
+		t.Fatalf("expected 9 MCP tools, got %d", len(tools.Tools))
+	}
+	foundMove := false
+	for _, tool := range tools.Tools {
+		if tool.Name == "move_document" {
+			foundMove = true
+			break
+		}
+	}
+	if !foundMove {
+		t.Fatal("move_document not listed")
 	}
 
+	const sourcePath = "notes/sub/mcp.md"
 	callRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "create_document",
 		Arguments: map[string]any{
-			"path":    "notes/sub/mcp.md",
+			"path":    sourcePath,
 			"content": "# MCP\n\nCreated over Streamable HTTP.\n",
 		},
 	})
@@ -74,7 +143,7 @@ func TestMCPStreamableHTTPTools(t *testing.T) {
 		t.Fatalf("create_document returned tool error: %+v", callRes.Content)
 	}
 
-	doc, err := store.Read("notes/sub/mcp.md")
+	doc, err := store.Read(sourcePath)
 	if err != nil {
 		t.Fatalf("store.Read: %v", err)
 	}
@@ -103,5 +172,75 @@ func TestMCPStreamableHTTPTools(t *testing.T) {
 	wantFolders := []string{"notes", "notes/sub"}
 	if !reflect.DeepEqual(out.Folders, wantFolders) {
 		t.Fatalf("list_folders = %v, want %v", out.Folders, wantFolders)
+	}
+
+	const destinationPath = "archive/2026/mcp.md"
+	move := func(t *testing.T, source, destination string) *mcp.CallToolResult {
+		t.Helper()
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name: "move_document",
+			Arguments: map[string]any{
+				"source_path":      source,
+				"destination_path": destination,
+			},
+		})
+		if err != nil {
+			t.Fatalf("CallTool move_document: %v", err)
+		}
+		return result
+	}
+
+	moved := move(t, sourcePath, destinationPath)
+	if moved.IsError {
+		t.Fatalf("move_document returned tool error: %+v", moved.Content)
+	}
+	movedJSON, err := json.Marshal(moved.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal move_document output: %v", err)
+	}
+	var movedDoc storage.Document
+	if err := json.Unmarshal(movedJSON, &movedDoc); err != nil {
+		t.Fatalf("unmarshal move_document output: %v", err)
+	}
+	if movedDoc.Path != destinationPath || movedDoc.Content != doc.Content || movedDoc.Hash != doc.Hash {
+		t.Fatalf("move_document output = %+v, want destination path %q and unchanged content/hash", movedDoc, destinationPath)
+	}
+	if _, err := store.Read(sourcePath); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("reading source after move: got %v, want %v", err, storage.ErrNotFound)
+	}
+	if destination, err := store.Read(destinationPath); err != nil || destination.Content != doc.Content {
+		t.Fatalf("reading destination after move: got %+v, %v", destination, err)
+	}
+
+	const occupiedPath = "backup/mcp.md"
+	const occupiedContent = "# Existing document\n"
+	if _, err := store.Create(occupiedPath, occupiedContent); err != nil {
+		t.Fatalf("create occupied destination: %v", err)
+	}
+	for _, tc := range []struct {
+		name        string
+		source      string
+		destination string
+		wantErr     error
+	}{
+		{"occupied destination", destinationPath, occupiedPath, storage.ErrAlreadyExists},
+		{"missing source", sourcePath, "archive/missing.md", storage.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := move(t, tc.source, tc.destination)
+			if !result.IsError || len(result.Content) == 0 {
+				t.Fatalf("move_document result = %+v, want tool error %v", result, tc.wantErr)
+			}
+			text, ok := result.Content[0].(*mcp.TextContent)
+			if !ok || !strings.Contains(text.Text, tc.wantErr.Error()) {
+				t.Fatalf("move_document error content = %v, want %v", result.Content, tc.wantErr)
+			}
+		})
+	}
+	if destination, err := store.Read(occupiedPath); err != nil || destination.Content != occupiedContent {
+		t.Fatalf("occupied destination changed: got %+v, %v", destination, err)
+	}
+	if source, err := store.Read(destinationPath); err != nil || source.Content != doc.Content {
+		t.Fatalf("source changed after rejected move: got %+v, %v", source, err)
 	}
 }

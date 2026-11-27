@@ -87,6 +87,22 @@ func (s *Service) EditDoc(path, oldStr, newStr string, replaceAll bool) (*storag
 	return doc, nil
 }
 
+func (s *Service) MoveDoc(sourcePath, destinationPath string) (*storage.Document, error) {
+	source, err := s.store.NormalizePath(sourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("source path: %w", err)
+	}
+	doc, err := s.store.Move(source, destinationPath)
+	if err != nil {
+		return nil, err
+	}
+	if s.worker != nil {
+		s.worker.EnqueueUpsert(source)
+		s.worker.EnqueueUpsert(doc.Path)
+	}
+	return doc, nil
+}
+
 func (s *Service) DeleteDoc(path string) error {
 	norm, err := s.store.NormalizePath(path)
 	if err != nil {

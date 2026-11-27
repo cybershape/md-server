@@ -61,6 +61,76 @@ func TestStoreCRUDAndPathSafety(t *testing.T) {
 	}
 }
 
+func TestStoreMove(t *testing.T) {
+	store, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := store.Create("drafts/before.md", "Without a heading\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		source, destination string
+		wantErr             error
+	}{
+		{"../before.md", "archive/after.md", ErrInvalidPath},
+		{"drafts/before.md", "archive/../after.md", ErrInvalidPath},
+		{"drafts/before.md", "archive/after.txt", ErrInvalidPath},
+		{"drafts/missing.md", "archive/after.md", ErrNotFound},
+		{"drafts/before.md", "drafts/./before.md", ErrAlreadyExists},
+	} {
+		if _, err := store.Move(tc.source, tc.destination); !errors.Is(err, tc.wantErr) {
+			t.Errorf("Move(%q, %q) = %v, want %v", tc.source, tc.destination, err, tc.wantErr)
+		}
+	}
+
+	moved, err := store.Move("drafts/before.md", "archive/nested/after.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved.Path != "archive/nested/after.md" || moved.Title != "after" || moved.Content != original.Content || moved.Hash != original.Hash || !moved.UpdatedAt.Equal(original.UpdatedAt) {
+		t.Fatalf("moved document = %+v, original = %+v", moved, original)
+	}
+	if _, err := os.Stat(filepath.Join(store.RootDir(), "drafts")); err != nil {
+		t.Fatalf("source directory was not preserved: %v", err)
+	}
+}
+
+func TestStoreMoveBlocksSymlinkEscape(t *testing.T) {
+	store, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	outsideDoc := filepath.Join(outside, "outside.md")
+	if err := os.WriteFile(outsideDoc, []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(store.RootDir(), "external")); err != nil {
+		t.Skipf("cannot create directory symlink: %v", err)
+	}
+	if _, err := store.Create("inside.md", "inside"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Move("external/outside.md", "archive/outside.md"); err == nil {
+		t.Fatal("Move accepted an out-of-root source path")
+	}
+	if _, err := store.Move("inside.md", "external/new/inside.md"); err == nil {
+		t.Fatal("Move accepted an out-of-root destination path")
+	}
+	if _, err := os.Stat(outsideDoc); err != nil {
+		t.Fatalf("out-of-root source changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "new")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("out-of-root destination parent: got %v, want not exist", err)
+	}
+	if _, err := store.Read("inside.md"); err != nil {
+		t.Fatalf("source changed after rejected move: %v", err)
+	}
+}
+
 func TestStoreListFolders(t *testing.T) {
 	root := t.TempDir()
 	store, err := New(root)

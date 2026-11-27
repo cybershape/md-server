@@ -84,6 +84,11 @@ type editDocInput struct {
 	ReplaceAll bool   `json:"replace_all,omitempty" jsonschema:"Replace all occurrences instead of requiring a unique match"`
 }
 
+type moveDocInput struct {
+	SourcePath      string `json:"source_path" jsonschema:"Full relative path of the source Markdown file ending with .md (e.g. 'notes/design.md')"`
+	DestinationPath string `json:"destination_path" jsonschema:"Full relative path of the destination Markdown file ending with .md (e.g. 'archive/design.md')"`
+}
+
 type deleteDocOutput struct {
 	Deleted string `json:"deleted"`
 }
@@ -153,6 +158,14 @@ func (s *Server) registerTools() {
 		Description: "Apply a targeted exact-string replacement inside an existing Markdown document.",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in editDocInput) (*mcp.CallToolResult, *storage.Document, error) {
 		doc, err := s.svc.EditDoc(in.Path, in.OldString, in.NewString, in.ReplaceAll)
+		return nil, doc, err
+	})
+
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "move_document",
+		Description: "Move a Markdown document to another directory, creating missing destination parent directories. Fails if the source does not exist or the destination already exists.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in moveDocInput) (*mcp.CallToolResult, *storage.Document, error) {
+		doc, err := s.svc.MoveDoc(in.SourcePath, in.DestinationPath)
 		return nil, doc, err
 	})
 

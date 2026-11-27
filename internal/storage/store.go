@@ -303,6 +303,56 @@ func (s *Store) Edit(rawPath, oldStr, newStr string, replaceAll bool) (*Document
 	return s.readLocked(relPath)
 }
 
+func (s *Store) Move(rawSource, rawDestination string) (*Document, error) {
+	source, err := s.NormalizePath(rawSource)
+	if err != nil {
+		return nil, fmt.Errorf("source path: %w", err)
+	}
+	destination, err := s.NormalizePath(rawDestination)
+	if err != nil {
+		return nil, fmt.Errorf("destination path: %w", err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	root, err := os.OpenRoot(s.rootDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	sourcePath := filepath.FromSlash(source)
+	destinationPath := filepath.FromSlash(destination)
+	info, err := root.Lstat(sourcePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("source path: %w: must be a regular file", ErrInvalidPath)
+	}
+	if _, err := root.Lstat(destinationPath); err == nil {
+		return nil, ErrAlreadyExists
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	raw, err := root.ReadFile(sourcePath)
+	if err != nil {
+		return nil, err
+	}
+	if err := root.MkdirAll(filepath.Dir(destinationPath), 0o755); err != nil {
+		return nil, fmt.Errorf("create parent dir: %w", err)
+	}
+	if err := root.Rename(sourcePath, destinationPath); err != nil {
+		return nil, fmt.Errorf("move document: %w", err)
+	}
+	return documentFromFile(destination, info, raw), nil
+}
+
 func (s *Store) Delete(rawPath string) error {
 	relPath, err := s.NormalizePath(rawPath)
 	if err != nil {
@@ -340,6 +390,10 @@ func (s *Store) readLocked(relPath string) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
+	return documentFromFile(relPath, info, raw), nil
+}
+
+func documentFromFile(relPath string, info fs.FileInfo, raw []byte) *Document {
 	content := string(raw)
 	sum := sha256.Sum256(raw)
 
@@ -352,7 +406,7 @@ func (s *Store) readLocked(relPath string) (*Document, error) {
 		},
 		Content: content,
 		Hash:    hex.EncodeToString(sum[:]),
-	}, nil
+	}
 }
 
 func (s *Store) writeAtomicLocked(targetPath string, data []byte) error {
