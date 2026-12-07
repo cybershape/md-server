@@ -186,3 +186,73 @@ func TestOpenAIClientDisabledWithoutKey(t *testing.T) {
 		t.Error("client without an API key must report itself as disabled")
 	}
 }
+
+func TestNormalizeBaseURL(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{
+			name: "dashscope embedding prefix becomes rerank prefix",
+			in:   "https://dashscope.aliyuncs.com/compatible-mode/v1",
+			want: "https://dashscope.aliyuncs.com/compatible-api/v1",
+		},
+		{
+			name: "dashscope prefix with trailing slash",
+			in:   "https://dashscope.aliyuncs.com/compatible-mode/v1/",
+			want: "https://dashscope.aliyuncs.com/compatible-api/v1",
+		},
+		{
+			name: "already rerank prefix is untouched",
+			in:   "https://dashscope.aliyuncs.com/compatible-api/v1",
+			want: "https://dashscope.aliyuncs.com/compatible-api/v1",
+		},
+		{
+			name: "generic openai compatible url is untouched",
+			in:   "https://api.openai.com/v1",
+			want: "https://api.openai.com/v1",
+		},
+		{
+			name: "trailing slash is trimmed",
+			in:   "https://api.openai.com/v1/",
+			want: "https://api.openai.com/v1",
+		},
+		{
+			name: "surrounding whitespace is trimmed",
+			in:   "  https://api.openai.com/v1  ",
+			want: "https://api.openai.com/v1",
+		},
+		{
+			name: "empty stays empty",
+			in:   "",
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeBaseURL(tc.in); got != tc.want {
+				t.Errorf("normalizeBaseURL(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenAIClientUsesRewrittenDashScopePath(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{{"index": 0, "relevance_score": 0.5}},
+		})
+	}))
+	defer srv.Close()
+
+	// Simulate RERANK_BASE_URL falling back to a DashScope embedding URL.
+	client := NewOpenAIClient(srv.URL+"/compatible-mode/v1", "k", "qwen3.7-text-rerank")
+	if _, err := client.Rerank(context.Background(), "q", []string{"a"}); err != nil {
+		t.Fatalf("Rerank: %v", err)
+	}
+	if gotPath != "/compatible-api/v1/reranks" {
+		t.Fatalf("request path = %q, want /compatible-api/v1/reranks", gotPath)
+	}
+}

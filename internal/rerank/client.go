@@ -64,13 +64,32 @@ func NewOpenAIClientWithTimeout(baseURL, apiKey, model string, timeout time.Dura
 		timeout = 15 * time.Second
 	}
 	return &OpenAIClient{
-		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		baseURL: normalizeBaseURL(baseURL),
 		apiKey:  strings.TrimSpace(apiKey),
 		model:   strings.TrimSpace(model),
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
 	}
+}
+
+// normalizeBaseURL trims the base URL and rewrites DashScope's embedding
+// prefix to its rerank prefix.
+//
+// DashScope exposes two different OpenAI-compatible prefixes: embeddings live
+// under /compatible-mode/v1, while reranking lives under /compatible-api/v1.
+// Because RERANK_BASE_URL falls back to EMBEDDING_BASE_URL, a DashScope
+// embedding URL has to be translated before the rerank request is sent,
+// otherwise the API answers 404.
+func normalizeBaseURL(baseURL string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if trimmed == "" {
+		return trimmed
+	}
+	if strings.HasSuffix(trimmed, "/compatible-mode/v1") {
+		return strings.TrimSuffix(trimmed, "/compatible-mode/v1") + "/compatible-api/v1"
+	}
+	return trimmed
 }
 
 func (c *OpenAIClient) Enabled() bool { return c.apiKey != "" }

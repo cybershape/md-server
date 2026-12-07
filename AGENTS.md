@@ -122,7 +122,7 @@ make test
 | `EMBEDDING_API_KEY` | _(空)_ | API Key（为空时禁用向量化，仅启用全文检索） |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding 模型名 |
 | `EMBEDDING_DIM` | `1536` | 向量维度（需与模型一致，变更维度需清空索引目录重建） |
-| `RERANK_BASE_URL` | 回退到 `EMBEDDING_BASE_URL` | OpenAI 兼容重排接口地址（仅在显式设置 `RERANK_API_KEY` 时生效），请求 `POST {base}/reranks` |
+| `RERANK_BASE_URL` | 回退到 `EMBEDDING_BASE_URL` | OpenAI 兼容重排接口地址（仅在显式设置 `RERANK_API_KEY` 时生效），请求 `POST {base}/reranks`。DashScope 的 embedding 前缀 `/compatible-mode/v1` 会自动改写为重排前缀 `/compatible-api/v1`，否则返回 404 |
 | `RERANK_API_KEY` | _(空)_ | 重排 API Key；为空时回退复用 `EMBEDDING_API_KEY`，两者都为空则禁用重排 |
 | `RERANK_MODEL` | `qwen3-rerank` | 重排模型名。OpenAI 兼容 `/reranks` 仅支持 `qwen3-rerank` 与 `qwen3.7-text-rerank`；`gte-rerank-v2` 不支持（会返回 `model_not_supported`） |
 | `RERANK_TOP_K` | `30` | 送入重排模型的召回候选数（search 会按此值扩大召回池） |
