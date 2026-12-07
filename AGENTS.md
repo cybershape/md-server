@@ -41,6 +41,7 @@
 | `internal/storage` | 磁盘 `.md` 文件 CRUD、目录遍历、路径穿越防护 |
 | `internal/chunker` | Markdown 语义块解析与智能切块（标题回溯切分，表格/代码块/列表尽量保持完整，注入文档标题与章节前缀） |
 | `internal/embedding` | OpenAI 兼容 `/embeddings` HTTP 客户端 |
+| `internal/rerank` | OpenAI 兼容 `/reranks` HTTP 客户端（DashScope 文本排序模型），search 返回前对召回候选重排 |
 | `internal/index` | 索引抽象接口、`zvec-go` 封装、链表式 chunk 增量 Diff、两级向量复用、并发全量同步与异步防抖 Worker |
 | `internal/service` | 业务编排层（MCP 与 Web 共用） |
 | `internal/mcpserver` | MCP Server（官方 `modelcontextprotocol/go-sdk`，支持 Streamable HTTP 与 Stdio） |
@@ -64,6 +65,10 @@
    - 所有来自 MCP 或 Web 的文档路径必须经 `storage.Store` 规范化并校验：强制相对路径、禁止 `..` 逃逸出 `DOCS_DIR`、限定 `.md` 扩展名。
 6. **无 Embedding 时优雅降级**
    - 未配置 `EMBEDDING_API_KEY` 时，服务仍可正常启动、读写文件并执行全文检索（FTS）；向量与混合检索会明确提示或降级为全文检索。
+7. **重排为可选增强，失败必须降级**
+   - 未配置 `RERANK_API_KEY` 且未配置 `EMBEDDING_API_KEY` 时不启用重排，search 直接返回 zvec 召回结果。
+   - 重排调用失败（超时、额度耗尽、模型名错误等）时**不得**让 search 失败：必须降级返回未经重排的原始召回结果，并在 `notice` 中说明原因。
+   - `RERANK_MIN_SCORE` 阈值**仅在重排生效时**过滤。原始 score 是 RRF 融合分或 BM25 原始分，与重排的 0–1 相关性分量纲不同，不可混用阈值。
 7. **业务逻辑收敛在 `internal/service`**
    - MCP tool 与 Web REST API 禁止直接操作 `storage` 或 `index`，统一调用 `service.Service`。
 
@@ -117,6 +122,12 @@ make test
 | `EMBEDDING_API_KEY` | _(空)_ | API Key（为空时禁用向量化，仅启用全文检索） |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding 模型名 |
 | `EMBEDDING_DIM` | `1536` | 向量维度（需与模型一致，变更维度需清空索引目录重建） |
+| `RERANK_BASE_URL` | 回退到 `EMBEDDING_BASE_URL` | OpenAI 兼容重排接口地址（仅在显式设置 `RERANK_API_KEY` 时生效），请求 `POST {base}/reranks` |
+| `RERANK_API_KEY` | _(空)_ | 重排 API Key；为空时回退复用 `EMBEDDING_API_KEY`，两者都为空则禁用重排 |
+| `RERANK_MODEL` | `qwen3-rerank` | 重排模型名。OpenAI 兼容 `/reranks` 仅支持 `qwen3-rerank` 与 `qwen3.7-text-rerank`；`gte-rerank-v2` 不支持（会返回 `model_not_supported`） |
+| `RERANK_TOP_K` | `30` | 送入重排模型的召回候选数（search 会按此值扩大召回池） |
+| `RERANK_MIN_SCORE` | `0` | 相关性阈值（0–1）；重排后得分低于该值的 chunk 被丢弃，`0` 表示不过滤。仅在重排生效时生效 |
+| `RERANK_TIMEOUT` | `15s` | 重排请求超时 |
 | `MD_INDEX_DEBOUNCE` | `1s` | 写入后触发异步建索引的防抖时间 |
 | `MD_SYNC_CONCURRENCY` | `4` | 启动与手动全量同步的并发 worker 数 |
 | `MD_CHUNK_MAX_CHARS` | `1000` | 单个 chunk 的最大字符数（含标题/章节前缀） |

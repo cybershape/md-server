@@ -25,6 +25,13 @@ type Config struct {
 	EmbeddingModel   string
 	EmbeddingDim     int
 
+	RerankBaseURL  string
+	RerankAPIKey   string
+	RerankModel    string
+	RerankTopK     int
+	RerankMinScore float64
+	RerankTimeout  time.Duration
+
 	IndexDebounce      time.Duration
 	SyncOnStart        bool
 	SyncConcurrency    int
@@ -70,6 +77,12 @@ func Load(args []string) (*Config, error) {
 		EmbeddingAPIKey:    envString(lookup, "EMBEDDING_API_KEY", ""),
 		EmbeddingModel:     envString(lookup, "EMBEDDING_MODEL", "text-embedding-3-small"),
 		EmbeddingDim:       envInt(lookup, "EMBEDDING_DIM", 1536),
+		RerankBaseURL:      envString(lookup, "RERANK_BASE_URL", "https://api.openai.com/v1"),
+		RerankAPIKey:       envString(lookup, "RERANK_API_KEY", ""),
+		RerankModel:        envString(lookup, "RERANK_MODEL", "qwen3-rerank"),
+		RerankTopK:         envInt(lookup, "RERANK_TOP_K", 30),
+		RerankMinScore:     envFloat(lookup, "RERANK_MIN_SCORE", 0),
+		RerankTimeout:      envDuration(lookup, "RERANK_TIMEOUT", 15*time.Second),
 		IndexDebounce:      envDuration(lookup, "MD_INDEX_DEBOUNCE", time.Second),
 		SyncOnStart:        envBool(lookup, "MD_SYNC_ON_START", true),
 		SyncConcurrency:    envInt(lookup, "MD_SYNC_CONCURRENCY", 4),
@@ -91,6 +104,12 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.EmbeddingAPIKey, "embedding-api-key", cfg.EmbeddingAPIKey, "OpenAI-compatible embedding API key")
 	fs.StringVar(&cfg.EmbeddingModel, "embedding-model", cfg.EmbeddingModel, "embedding model name")
 	fs.IntVar(&cfg.EmbeddingDim, "embedding-dim", cfg.EmbeddingDim, "embedding vector dimension")
+	fs.StringVar(&cfg.RerankBaseURL, "rerank-base-url", cfg.RerankBaseURL, "OpenAI-compatible rerank API base URL")
+	fs.StringVar(&cfg.RerankAPIKey, "rerank-api-key", cfg.RerankAPIKey, "rerank API key (empty disables reranking)")
+	fs.StringVar(&cfg.RerankModel, "rerank-model", cfg.RerankModel, "rerank model name")
+	fs.IntVar(&cfg.RerankTopK, "rerank-top-k", cfg.RerankTopK, "number of recall candidates sent to the rerank model")
+	fs.Float64Var(&cfg.RerankMinScore, "rerank-min-score", cfg.RerankMinScore, "drop reranked chunks scoring below this relevance threshold (0 keeps all)")
+	fs.DurationVar(&cfg.RerankTimeout, "rerank-timeout", cfg.RerankTimeout, "rerank request timeout")
 	fs.DurationVar(&cfg.IndexDebounce, "index-debounce", cfg.IndexDebounce, "async indexing debounce duration")
 	fs.BoolVar(&cfg.SyncOnStart, "sync-on-start", cfg.SyncOnStart, "index all markdown files on startup")
 	fs.IntVar(&cfg.SyncConcurrency, "sync-concurrency", cfg.SyncConcurrency, "worker concurrency for full sync")
@@ -141,6 +160,37 @@ func (c *Config) EmbeddingEnabled() bool {
 	return strings.TrimSpace(c.EmbeddingAPIKey) != ""
 }
 
+// RerankEnabled reports whether reranking is configured. When it falls back to
+// the embedding API key, reranking is only usable if embedding is enabled too.
+func (c *Config) RerankEnabled() bool {
+	if strings.TrimSpace(c.RerankAPIKey) != "" {
+		return true
+	}
+	return c.RerankUseEmbeddingKey() && c.EmbeddingEnabled()
+}
+
+// RerankUseEmbeddingKey reports whether RERANK_API_KEY was left empty, in which
+// case the embedding credentials are reused for reranking.
+func (c *Config) RerankUseEmbeddingKey() bool {
+	return strings.TrimSpace(c.RerankAPIKey) == ""
+}
+
+// RerankResolvedAPIKey returns the API key the rerank client should use.
+func (c *Config) RerankResolvedAPIKey() string {
+	if key := strings.TrimSpace(c.RerankAPIKey); key != "" {
+		return key
+	}
+	return strings.TrimSpace(c.EmbeddingAPIKey)
+}
+
+// RerankResolvedBaseURL returns the base URL the rerank client should use.
+func (c *Config) RerankResolvedBaseURL() string {
+	if url := strings.TrimSpace(c.RerankBaseURL); url != "" && strings.TrimSpace(c.RerankAPIKey) != "" {
+		return url
+	}
+	return strings.TrimSpace(c.EmbeddingBaseURL)
+}
+
 func (c *Config) Validate() error {
 	c.Transport = strings.ToLower(strings.TrimSpace(c.Transport))
 	if c.Transport != "http" && c.Transport != "stdio" {
@@ -164,6 +214,15 @@ func (c *Config) Validate() error {
 	if c.ChunkOverlapBlocks < 0 {
 		return errors.New("chunk-overlap-blocks must be >= 0")
 	}
+	if c.RerankTopK <= 0 {
+		return errors.New("rerank-top-k must be positive")
+	}
+	if c.RerankMinScore < 0 || c.RerankMinScore > 1 {
+		return errors.New("rerank-min-score must be between 0 and 1")
+	}
+	if c.RerankEnabled() && c.RerankTimeout <= 0 {
+		return errors.New("rerank-timeout must be positive")
+	}
 	return nil
 }
 
@@ -186,6 +245,18 @@ func envInt(lookup envLookupFunc, key string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+func envFloat(lookup envLookupFunc, key string, fallback float64) float64 {
+	v, ok := lookup(key)
+	if !ok || strings.TrimSpace(v) == "" {
+		return fallback
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if err != nil {
+		return fallback
+	}
+	return f
 }
 
 func envBool(lookup envLookupFunc, key string, fallback bool) bool {

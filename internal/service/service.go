@@ -8,6 +8,7 @@ import (
 
 	"md-server/internal/embedding"
 	"md-server/internal/index"
+	"md-server/internal/rerank"
 	"md-server/internal/storage"
 )
 
@@ -15,6 +16,7 @@ type SearchResponse struct {
 	Query         string            `json:"query"`
 	RequestedMode index.SearchMode  `json:"requested_mode"`
 	EffectiveMode index.SearchMode  `json:"effective_mode"`
+	Reranked      bool              `json:"reranked"`
 	Notice        string            `json:"notice,omitempty"`
 	Hits          []index.SearchHit `json:"hits"`
 }
@@ -27,10 +29,13 @@ type StatusInfo struct {
 }
 
 type Service struct {
-	store    *storage.Store
-	engine   index.Engine
-	embedder embedding.Embedder
-	worker   *index.Worker
+	store          *storage.Store
+	engine         index.Engine
+	embedder       embedding.Embedder
+	reranker       rerank.Reranker
+	worker         *index.Worker
+	rerankTopK     int
+	rerankMinScore float64
 }
 
 func New(store *storage.Store, engine index.Engine, embedder embedding.Embedder, worker *index.Worker) *Service {
@@ -40,6 +45,24 @@ func New(store *storage.Store, engine index.Engine, embedder embedding.Embedder,
 		embedder: embedder,
 		worker:   worker,
 	}
+}
+
+// NewWithRerank builds a Service that reranks recall candidates before
+// returning search results.
+func NewWithRerank(
+	store *storage.Store,
+	engine index.Engine,
+	embedder embedding.Embedder,
+	worker *index.Worker,
+	reranker rerank.Reranker,
+	rerankTopK int,
+	rerankMinScore float64,
+) *Service {
+	svc := New(store, engine, embedder, worker)
+	svc.reranker = reranker
+	svc.rerankTopK = rerankTopK
+	svc.rerankMinScore = rerankMinScore
+	return svc
 }
 
 func (s *Service) ListDocs(prefix string) ([]storage.DocumentMeta, error) {
@@ -222,8 +245,18 @@ func (s *Service) Search(ctx context.Context, req index.SearchRequest) (*SearchR
 		}
 	}
 
-	req.Mode = effectiveMode
-	hits, err := s.engine.Search(ctx, req, queryVec)
+	rerankActive := s.reranker != nil && s.reranker.Enabled()
+
+	// Recall more candidates than the caller asked for, so the reranker has
+	// room to promote relevant chunks that ranked low in the first pass.
+	recallTopK := req.TopK
+	if rerankActive && s.rerankTopK > recallTopK {
+		recallTopK = s.rerankTopK
+	}
+	recallReq := req
+	recallReq.TopK = recallTopK
+
+	hits, err := s.engine.Search(ctx, recallReq, queryVec)
 	if err != nil {
 		return nil, err
 	}
@@ -231,13 +264,75 @@ func (s *Service) Search(ctx context.Context, req index.SearchRequest) (*SearchR
 		hits = []index.SearchHit{}
 	}
 
+	reranked := false
+	if rerankActive && len(hits) > 0 {
+		rerankedHits, rerankErr := s.rerankHits(ctx, req.Query, hits, req.TopK)
+		if rerankErr != nil {
+			// Reranking is an optional refinement: fall back to the raw recall
+			// order so a rerank outage never breaks search. The recall pool was
+			// widened for the reranker, so trim it back to the caller's TopK.
+			notice = appendNotice(notice, fmt.Sprintf("rerank failed (%v); returned unreranked results", rerankErr))
+			hits = hits[:min(len(hits), req.TopK)]
+		} else {
+			hits = rerankedHits
+			reranked = true
+		}
+	} else if len(hits) > req.TopK {
+		hits = hits[:req.TopK]
+	}
+
 	return &SearchResponse{
 		Query:         req.Query,
 		RequestedMode: requestedMode,
 		EffectiveMode: effectiveMode,
+		Reranked:      reranked,
 		Notice:        notice,
 		Hits:          hits,
 	}, nil
+}
+
+// rerankHits scores the recall candidates with the rerank model, drops any
+// chunk below the configured relevance threshold, and returns at most topK
+// hits ordered by descending rerank score.
+func (s *Service) rerankHits(
+	ctx context.Context,
+	query string,
+	hits []index.SearchHit,
+	topK int,
+) ([]index.SearchHit, error) {
+	documents := make([]string, len(hits))
+	for i, hit := range hits {
+		documents[i] = hit.Content
+	}
+
+	results, err := s.reranker.Rerank(ctx, query, documents)
+	if err != nil {
+		return nil, err
+	}
+
+	reranked := make([]index.SearchHit, 0, len(results))
+	for _, result := range results {
+		if result.Index < 0 || result.Index >= len(hits) {
+			return nil, fmt.Errorf("rerank returned out-of-range index %d", result.Index)
+		}
+		if result.Score < s.rerankMinScore {
+			continue
+		}
+		hit := hits[result.Index]
+		hit.Score = float32(result.Score)
+		reranked = append(reranked, hit)
+		if len(reranked) >= topK {
+			break
+		}
+	}
+	return reranked, nil
+}
+
+func appendNotice(existing, addition string) string {
+	if existing == "" {
+		return addition
+	}
+	return existing + "; " + addition
 }
 
 func (s *Service) ReindexAll(ctx context.Context) (index.SyncStats, error) {

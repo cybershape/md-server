@@ -171,3 +171,138 @@ func TestLoadWithoutDotEnvAndCustomEnvFile(t *testing.T) {
 		t.Errorf("Addr = %q, want :8080 when --env-file is empty", cfg.Addr)
 	}
 }
+
+func TestRerankConfigDefaults(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	cfg, err := Load([]string{"--env-file="})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if cfg.RerankModel != "qwen3-rerank" {
+		t.Errorf("RerankModel = %q, want qwen3-rerank", cfg.RerankModel)
+	}
+	if cfg.RerankTopK != 30 {
+		t.Errorf("RerankTopK = %d, want 30", cfg.RerankTopK)
+	}
+	if cfg.RerankMinScore != 0 {
+		t.Errorf("RerankMinScore = %v, want 0", cfg.RerankMinScore)
+	}
+	if cfg.RerankTimeout != 15*time.Second {
+		t.Errorf("RerankTimeout = %v, want 15s", cfg.RerankTimeout)
+	}
+	// Without any API key, reranking must stay disabled.
+	if cfg.RerankEnabled() {
+		t.Error("RerankEnabled() = true with no API key configured")
+	}
+}
+
+func TestRerankConfigFromEnv(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	t.Setenv("RERANK_BASE_URL", "https://example.invalid/compatible-api/v1")
+	t.Setenv("RERANK_API_KEY", "sk-rerank")
+	t.Setenv("RERANK_MODEL", "qwen3.7-text-rerank")
+	t.Setenv("RERANK_TOP_K", "50")
+	t.Setenv("RERANK_MIN_SCORE", "0.35")
+	t.Setenv("RERANK_TIMEOUT", "8s")
+
+	cfg, err := Load([]string{"--env-file="})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if !cfg.RerankEnabled() {
+		t.Error("RerankEnabled() = false with RERANK_API_KEY set")
+	}
+	if cfg.RerankModel != "qwen3.7-text-rerank" {
+		t.Errorf("RerankModel = %q", cfg.RerankModel)
+	}
+	if cfg.RerankTopK != 50 {
+		t.Errorf("RerankTopK = %d, want 50", cfg.RerankTopK)
+	}
+	if cfg.RerankMinScore != 0.35 {
+		t.Errorf("RerankMinScore = %v, want 0.35", cfg.RerankMinScore)
+	}
+	if cfg.RerankTimeout != 8*time.Second {
+		t.Errorf("RerankTimeout = %v, want 8s", cfg.RerankTimeout)
+	}
+	if cfg.RerankResolvedAPIKey() != "sk-rerank" {
+		t.Errorf("RerankResolvedAPIKey() = %q", cfg.RerankResolvedAPIKey())
+	}
+	if cfg.RerankResolvedBaseURL() != "https://example.invalid/compatible-api/v1" {
+		t.Errorf("RerankResolvedBaseURL() = %q", cfg.RerankResolvedBaseURL())
+	}
+}
+
+func TestRerankFallsBackToEmbeddingCredentials(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	t.Setenv("EMBEDDING_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+	t.Setenv("EMBEDDING_API_KEY", "sk-embed")
+
+	cfg, err := Load([]string{"--env-file="})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	// With only embedding credentials configured, reranking reuses them.
+	if !cfg.RerankEnabled() {
+		t.Error("RerankEnabled() should be true when it can reuse the embedding key")
+	}
+	if cfg.RerankResolvedAPIKey() != "sk-embed" {
+		t.Errorf("RerankResolvedAPIKey() = %q, want sk-embed", cfg.RerankResolvedAPIKey())
+	}
+	if cfg.RerankResolvedBaseURL() != "https://dashscope.aliyuncs.com/compatible-mode/v1" {
+		t.Errorf("RerankResolvedBaseURL() = %q", cfg.RerankResolvedBaseURL())
+	}
+}
+
+func TestRerankDisabledWithoutAnyKey(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	cfg, err := Load([]string{"--env-file="})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RerankEnabled() {
+		t.Error("RerankEnabled() must be false when neither key is configured")
+	}
+}
+
+func TestRerankConfigValidation(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"top-k zero", []string{"--env-file=", "--rerank-top-k", "0"}},
+		{"top-k negative", []string{"--env-file=", "--rerank-top-k", "-5"}},
+		{"min-score above 1", []string{"--env-file=", "--rerank-min-score", "1.5"}},
+		{"min-score negative", []string{"--env-file=", "--rerank-min-score", "-0.1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Load(tc.args); err == nil {
+				t.Fatalf("expected a validation error for %v", tc.args)
+			}
+		})
+	}
+
+	// Boundary values must be accepted.
+	for _, args := range [][]string{
+		{"--env-file=", "--rerank-min-score", "0"},
+		{"--env-file=", "--rerank-min-score", "1"},
+	} {
+		if _, err := Load(args); err != nil {
+			t.Errorf("Load(%v) = %v, want success", args, err)
+		}
+	}
+}

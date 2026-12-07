@@ -16,6 +16,7 @@ import (
 	"md-server/internal/embedding"
 	"md-server/internal/index"
 	"md-server/internal/mcpserver"
+	"md-server/internal/rerank"
 	"md-server/internal/service"
 	"md-server/internal/storage"
 	"md-server/internal/web"
@@ -75,6 +76,25 @@ func main() {
 		logger.Warn("EMBEDDING_API_KEY is empty; vector search disabled, running in full-text search mode")
 	}
 
+	var reranker rerank.Reranker = rerank.NewNoop()
+	if cfg.RerankEnabled() {
+		reranker = rerank.NewOpenAIClientWithTimeout(
+			cfg.RerankResolvedBaseURL(),
+			cfg.RerankResolvedAPIKey(),
+			cfg.RerankModel,
+			cfg.RerankTimeout,
+		)
+		logger.Info("rerank enabled",
+			"base_url", cfg.RerankResolvedBaseURL(),
+			"model", cfg.RerankModel,
+			"top_k", cfg.RerankTopK,
+			"min_score", cfg.RerankMinScore,
+			"timeout", cfg.RerankTimeout,
+		)
+	} else {
+		logger.Info("rerank disabled; set RERANK_API_KEY (or EMBEDDING_API_KEY) to enable reranking")
+	}
+
 	worker := index.NewWorker(
 		store,
 		engine,
@@ -88,7 +108,7 @@ func main() {
 	worker.Start(ctx)
 	defer worker.Close()
 
-	svc := service.New(store, engine, embedder, worker)
+	svc := service.NewWithRerank(store, engine, embedder, worker, reranker, cfg.RerankTopK, cfg.RerankMinScore)
 
 	if cfg.SyncOnStart {
 		go func() {
