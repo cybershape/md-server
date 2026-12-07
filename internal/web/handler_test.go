@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -250,5 +252,163 @@ func TestWebStaticDirAndSPAFallback(t *testing.T) {
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/missing.js", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("missing asset status=%d, want 404", rec.Code)
+	}
+}
+
+func TestWebFolderAndMoveAPI(t *testing.T) {
+	root := t.TempDir()
+	store, err := storage.New(root)
+	if err != nil {
+		t.Fatalf("storage.New: %v", err)
+	}
+	eng := newMemoryEngine()
+	emb := embedding.NewNoop(4)
+	worker := index.NewWorker(store, eng, emb, 500, 1, 10*time.Millisecond, 2, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	worker.Start(ctx)
+	defer worker.Close()
+
+	svc := service.New(store, eng, emb, worker)
+	handler := NewHandler(svc, nil, "", "")
+
+	call := func(method, target string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatalf("marshal body: %v", err)
+			}
+			reader = bytes.NewReader(raw)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(method, target, reader))
+		return rec
+	}
+
+	if rec := call(http.MethodPost, "/api/doc", map[string]string{
+		"path":    "notes/guide.md",
+		"content": "# Guide\n\nVector search notes.\n",
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("create doc status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Create a folder and list folders (the new folder has no document yet).
+	if rec := call(http.MethodPost, "/api/folder", map[string]string{"path": "archive/2026"}); rec.Code != http.StatusCreated {
+		t.Fatalf("create folder status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := call(http.MethodPost, "/api/folder", map[string]string{"path": "archive/2026"}); rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate folder status = %d, want 409", rec.Code)
+	}
+	if rec := call(http.MethodPost, "/api/folder", map[string]string{"path": "../escape"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid folder status = %d, want 400", rec.Code)
+	}
+
+	rec := call(http.MethodGet, "/api/folders", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list folders status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var folderResp struct {
+		Folders []string `json:"folders"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &folderResp); err != nil {
+		t.Fatalf("decode folders: %v", err)
+	}
+	if !reflect.DeepEqual(folderResp.Folders, []string{"archive", "archive/2026", "notes"}) {
+		t.Fatalf("folders = %v", folderResp.Folders)
+	}
+
+	// Move a document into another folder.
+	rec = call(http.MethodPost, "/api/doc/move", map[string]string{
+		"source_path":      "notes/guide.md",
+		"destination_path": "archive/2026/guide.md",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("move doc status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var moved storage.Document
+	if err := json.Unmarshal(rec.Body.Bytes(), &moved); err != nil {
+		t.Fatalf("decode moved doc: %v", err)
+	}
+	if moved.Path != "archive/2026/guide.md" || moved.Title != "Guide" {
+		t.Fatalf("unexpected moved doc: %+v", moved)
+	}
+
+	// The index follows the moved document: old path gone, new path searchable.
+	time.Sleep(80 * time.Millisecond)
+	rec = call(http.MethodGet, "/api/search?q=vector&mode=fts", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("search status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var searchResp service.SearchResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &searchResp); err != nil {
+		t.Fatalf("decode search response: %v", err)
+	}
+	if len(searchResp.Hits) != 1 || searchResp.Hits[0].DocPath != "archive/2026/guide.md" {
+		t.Fatalf("unexpected hits after move: %+v", searchResp.Hits)
+	}
+
+	// Move an existing document onto an existing path.
+	if rec := call(http.MethodPost, "/api/doc/move", map[string]string{
+		"source_path":      "archive/2026/guide.md",
+		"destination_path": "archive/2026/guide.md",
+	}); rec.Code != http.StatusConflict {
+		t.Fatalf("move onto itself status = %d, want 409", rec.Code)
+	}
+
+	// Rename a folder; documents below it follow.
+	rec = call(http.MethodPost, "/api/folder/move", map[string]string{
+		"source_path":      "archive/2026",
+		"destination_path": "archive/2027",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("move folder status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := store.Read("archive/2027/guide.md"); err != nil {
+		t.Fatalf("document did not follow folder move: %v", err)
+	}
+
+	// Moving a folder into itself is rejected.
+	if rec := call(http.MethodPost, "/api/folder/move", map[string]string{
+		"source_path":      "archive",
+		"destination_path": "archive/2027/nested",
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("move folder into itself status = %d, want 400", rec.Code)
+	}
+
+	// A non-empty folder cannot be deleted unless recursive is requested.
+	if rec := call(http.MethodDelete, "/api/folder?path=archive", nil); rec.Code != http.StatusPreconditionRequired {
+		t.Fatalf("delete non-empty folder status = %d, want 428 body=%s", rec.Code, rec.Body.String())
+	}
+	rec = call(http.MethodDelete, "/api/folder?path=archive&recursive=true", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("recursive delete status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var deleteResp struct {
+		Deleted          string   `json:"deleted"`
+		DeletedDocuments []string `json:"deleted_documents"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &deleteResp); err != nil {
+		t.Fatalf("decode delete response: %v", err)
+	}
+	if deleteResp.Deleted != "archive" || !reflect.DeepEqual(deleteResp.DeletedDocuments, []string{"archive/2027/guide.md"}) {
+		t.Fatalf("unexpected delete response: %+v", deleteResp)
+	}
+
+	time.Sleep(80 * time.Millisecond)
+	rec = call(http.MethodGet, "/api/search?q=vector&mode=fts", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("search after delete status = %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &searchResp); err != nil {
+		t.Fatalf("decode search response: %v", err)
+	}
+	if len(searchResp.Hits) != 0 {
+		t.Fatalf("expected index to drop deleted folder docs, got %+v", searchResp.Hits)
+	}
+
+	if rec := call(http.MethodDelete, "/api/folder?path=archive", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("delete missing folder status = %d, want 404", rec.Code)
 	}
 }

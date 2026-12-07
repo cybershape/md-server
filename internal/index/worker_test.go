@@ -116,7 +116,7 @@ func (e *countingEmbedder) Embed(_ context.Context, texts []string) ([][]float32
 	e.texts.Add(int64(len(texts)))
 	out := make([][]float32, len(texts))
 	for i, t := range texts {
-		out[i] = []float32{float32(len(t) % 10) / 10.0, 0.2, 0.3, 0.4}
+		out[i] = []float32{float32(len(t)%10) / 10.0, 0.2, 0.3, 0.4}
 	}
 	return out, nil
 }

@@ -6,7 +6,10 @@ import {
   FilePlus2,
   FileText,
   Folder,
+  FolderInput,
   FolderOpen,
+  FolderPen,
+  FolderPlus,
   KeyRound,
   Moon,
   Plus,
@@ -44,6 +47,8 @@ import {
 } from "@/lib/tree";
 import { cn } from "@/lib/utils";
 
+const DOC_DRAG_MIME = "application/x-md-server-doc";
+
 interface FileTreeSidebarProps {
   docs: DocumentMeta[];
   activePath: string | null;
@@ -58,6 +63,11 @@ interface FileTreeSidebarProps {
   onSelectDoc: (docPath: string) => void;
   onRequestCreateDoc: (parentFolder?: string) => void;
   onRequestDeleteDoc: (docPath: string) => void;
+  onRequestMoveDoc: (docPath: string) => void;
+  onRequestCreateFolder: (parentFolder?: string) => void;
+  onRequestRenameFolder: (folderPath: string) => void;
+  onRequestDeleteFolder: (folderPath: string) => void;
+  onDropDocToFolder: (docPath: string, folderPath: string) => void;
   onOpenSearch: () => void;
   onOpenAuth: () => void;
   onOpenSettings: () => void;
@@ -79,6 +89,11 @@ export function FileTreeSidebar({
   onSelectDoc,
   onRequestCreateDoc,
   onRequestDeleteDoc,
+  onRequestMoveDoc,
+  onRequestCreateFolder,
+  onRequestRenameFolder,
+  onRequestDeleteFolder,
+  onDropDocToFolder,
   onOpenSearch,
   onOpenAuth,
   onOpenSettings,
@@ -86,6 +101,8 @@ export function FileTreeSidebar({
   onToggleTheme,
 }: FileTreeSidebarProps) {
   const [filterText, setFilterText] = useState("");
+  const [draggingDocPath, setDraggingDocPath] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
 
   const filteredDocs = useMemo(
     () => filterDocs(docs, filterText),
@@ -103,6 +120,23 @@ export function FileTreeSidebar({
       onSetExpandedFolders(new Set());
     } else {
       onSetExpandedFolders(new Set(allFolderPaths));
+    }
+  };
+
+  const handleDragStartDoc = (docPath: string) => {
+    setDraggingDocPath(docPath);
+  };
+
+  const handleDragEndDoc = () => {
+    setDraggingDocPath(null);
+    setDropTarget(null);
+  };
+
+  const handleDropOnFolder = (folderPath: string, docPath: string) => {
+    setDraggingDocPath(null);
+    setDropTarget(null);
+    if (docPath) {
+      onDropDocToFolder(docPath, folderPath);
     }
   };
 
@@ -133,21 +167,39 @@ export function FileTreeSidebar({
           </div>
         </div>
 
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="outline"
-                size="icon-xs"
-                onClick={() => onRequestCreateDoc()}
-                aria-label="新建文档"
-              >
-                <Plus className="size-3.5" />
-              </Button>
-            }
-          />
-          <TooltipPopup>新建 Markdown 文档</TooltipPopup>
-        </Tooltip>
+        <div className="flex items-center gap-1">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="outline"
+                  size="icon-xs"
+                  onClick={() => onRequestCreateFolder()}
+                  aria-label="新建目录"
+                >
+                  <FolderPlus className="size-3.5" />
+                </Button>
+              }
+            />
+            <TooltipPopup>新建目录</TooltipPopup>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="outline"
+                  size="icon-xs"
+                  onClick={() => onRequestCreateDoc()}
+                  aria-label="新建文档"
+                >
+                  <Plus className="size-3.5" />
+                </Button>
+              }
+            />
+            <TooltipPopup>新建 Markdown 文档</TooltipPopup>
+          </Tooltip>
+        </div>
       </div>
 
       {/* Command search trigger & quick filter */}
@@ -238,6 +290,34 @@ export function FileTreeSidebar({
             </div>
           ) : (
             <div className="space-y-0.5">
+              <div
+                onDragOver={(e) => {
+                  if (!draggingDocPath) return;
+                  e.preventDefault();
+                  setDropTarget("");
+                }}
+                onDragLeave={() => {
+                  if (dropTarget === "") setDropTarget(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const docPath =
+                    e.dataTransfer.getData(DOC_DRAG_MIME) || draggingDocPath;
+                  handleDropOnFolder("", docPath ?? "");
+                }}
+                title="拖拽文档到此处可移动到根目录"
+                className={cn(
+                  "flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] transition-colors",
+                  draggingDocPath
+                    ? "border border-dashed border-muted-foreground/40 text-muted-foreground"
+                    : "text-muted-foreground/70",
+                  dropTarget === "" && "bg-accent text-foreground",
+                )}
+              >
+                <Folder className="size-3 shrink-0" />
+                <span className="truncate">根目录</span>
+              </div>
+
               {tree.map((node) => (
                 <TreeBranch
                   key={node.kind === "folder" ? `dir:${node.path}` : `file:${node.path}`}
@@ -246,10 +326,20 @@ export function FileTreeSidebar({
                   activePath={activePath}
                   expandedFolders={expandedFolders}
                   forceExpand={isFiltering}
+                  draggingDocPath={draggingDocPath}
+                  dropTarget={dropTarget}
                   onToggleFolder={onToggleFolder}
                   onSelectDoc={onSelectDoc}
                   onRequestCreateDoc={onRequestCreateDoc}
                   onRequestDeleteDoc={onRequestDeleteDoc}
+                  onRequestMoveDoc={onRequestMoveDoc}
+                  onRequestCreateFolder={onRequestCreateFolder}
+                  onRequestRenameFolder={onRequestRenameFolder}
+                  onRequestDeleteFolder={onRequestDeleteFolder}
+                  onDragStartDoc={handleDragStartDoc}
+                  onDragEndDoc={handleDragEndDoc}
+                  onDropOnFolder={handleDropOnFolder}
+                  onSetDropTarget={setDropTarget}
                 />
               ))}
             </div>
@@ -358,10 +448,20 @@ interface TreeBranchProps {
   activePath: string | null;
   expandedFolders: Set<string>;
   forceExpand: boolean;
+  draggingDocPath: string | null;
+  dropTarget: string | null;
   onToggleFolder: (folderPath: string) => void;
   onSelectDoc: (docPath: string) => void;
   onRequestCreateDoc: (parentFolder?: string) => void;
   onRequestDeleteDoc: (docPath: string) => void;
+  onRequestMoveDoc: (docPath: string) => void;
+  onRequestCreateFolder: (parentFolder?: string) => void;
+  onRequestRenameFolder: (folderPath: string) => void;
+  onRequestDeleteFolder: (folderPath: string) => void;
+  onDragStartDoc: (docPath: string) => void;
+  onDragEndDoc: () => void;
+  onDropOnFolder: (folderPath: string, docPath: string) => void;
+  onSetDropTarget: (folderPath: string | null) => void;
 }
 
 function TreeBranch({
@@ -370,13 +470,24 @@ function TreeBranch({
   activePath,
   expandedFolders,
   forceExpand,
+  draggingDocPath,
+  dropTarget,
   onToggleFolder,
   onSelectDoc,
   onRequestCreateDoc,
   onRequestDeleteDoc,
+  onRequestMoveDoc,
+  onRequestCreateFolder,
+  onRequestRenameFolder,
+  onRequestDeleteFolder,
+  onDragStartDoc,
+  onDragEndDoc,
+  onDropOnFolder,
+  onSetDropTarget,
 }: TreeBranchProps) {
   if (node.kind === "folder") {
     const isOpen = forceExpand || expandedFolders.has(node.path);
+    const isDropTarget = dropTarget === node.path;
 
     return (
       <Collapsible
@@ -384,7 +495,27 @@ function TreeBranch({
         onOpenChange={() => onToggleFolder(node.path)}
       >
         <div
-          className="group relative flex items-center rounded-md pr-1 text-[13px] transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+          onDragOver={(e) => {
+            if (!draggingDocPath) return;
+            e.preventDefault();
+            e.stopPropagation();
+            onSetDropTarget(node.path);
+          }}
+          onDragLeave={(e) => {
+            e.stopPropagation();
+            if (dropTarget === node.path) onSetDropTarget(null);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const docPath =
+              e.dataTransfer.getData(DOC_DRAG_MIME) || draggingDocPath;
+            onDropOnFolder(node.path, docPath ?? "");
+          }}
+          className={cn(
+            "group relative flex items-center rounded-md pr-1 text-[13px] transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+            isDropTarget && "bg-accent ring-1 ring-ring",
+          )}
           style={{ paddingLeft: `${depth * 12 + 4}px` }}
         >
           <CollapsibleTrigger className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-1.5 text-left outline-none">
@@ -418,6 +549,42 @@ function TreeBranch({
           >
             <FilePlus2 className="size-3" />
           </button>
+
+          <button
+            type="button"
+            title={`在 ${node.path}/ 下新建目录`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onRequestCreateFolder(node.path);
+            }}
+            className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground group-hover:flex"
+          >
+            <FolderPlus className="size-3" />
+          </button>
+
+          <button
+            type="button"
+            title={`重命名或移动 ${node.path}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onRequestRenameFolder(node.path);
+            }}
+            className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground group-hover:flex"
+          >
+            <FolderPen className="size-3" />
+          </button>
+
+          <button
+            type="button"
+            title={`删除目录 ${node.path}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onRequestDeleteFolder(node.path);
+            }}
+            className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive-foreground group-hover:flex"
+          >
+            <Trash2 className="size-3" />
+          </button>
         </div>
 
         <CollapsiblePanel>
@@ -434,10 +601,20 @@ function TreeBranch({
                 activePath={activePath}
                 expandedFolders={expandedFolders}
                 forceExpand={forceExpand}
+                draggingDocPath={draggingDocPath}
+                dropTarget={dropTarget}
                 onToggleFolder={onToggleFolder}
                 onSelectDoc={onSelectDoc}
                 onRequestCreateDoc={onRequestCreateDoc}
                 onRequestDeleteDoc={onRequestDeleteDoc}
+                onRequestMoveDoc={onRequestMoveDoc}
+                onRequestCreateFolder={onRequestCreateFolder}
+                onRequestRenameFolder={onRequestRenameFolder}
+                onRequestDeleteFolder={onRequestDeleteFolder}
+                onDragStartDoc={onDragStartDoc}
+                onDragEndDoc={onDragEndDoc}
+                onDropOnFolder={onDropOnFolder}
+                onSetDropTarget={onSetDropTarget}
               />
             ))}
           </div>
@@ -459,13 +636,21 @@ function TreeBranch({
         isActive
           ? "bg-background font-medium text-foreground shadow-xs/5 ring-1 ring-border"
           : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+        draggingDocPath === node.path && "opacity-50",
       )}
       style={{ paddingLeft: `${depth * 12 + 22}px` }}
     >
       <button
         type="button"
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData(DOC_DRAG_MIME, node.path);
+          e.dataTransfer.effectAllowed = "move";
+          onDragStartDoc(node.path);
+        }}
+        onDragEnd={onDragEndDoc}
         onClick={() => onSelectDoc(node.path)}
-        title={`${node.doc.title}\n${node.path}`}
+        title={`${node.doc.title}\n${node.path}\n（可拖拽到其它目录）`}
         className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 py-1.5 text-left outline-none"
       >
         <FileText
@@ -484,6 +669,18 @@ function TreeBranch({
             </div>
           )}
         </div>
+      </button>
+
+      <button
+        type="button"
+        title={`移动 ${node.path} 到其它目录`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onRequestMoveDoc(node.path);
+        }}
+        className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground group-hover:flex"
+      >
+        <FolderInput className="size-3" />
       </button>
 
       <button

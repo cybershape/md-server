@@ -50,6 +50,67 @@ func (s *Service) ListFolders(prefix string) ([]string, error) {
 	return s.store.ListFolders(prefix)
 }
 
+// ListAllFolders returns every folder below the docs root, including folders
+// that do not contain any Markdown document yet.
+func (s *Service) ListAllFolders() ([]string, error) {
+	return s.store.ListAllFolders()
+}
+
+// CreateFolder creates a folder below the docs root.
+func (s *Service) CreateFolder(path string) (string, error) {
+	return s.store.CreateFolder(path)
+}
+
+// MoveFolder renames a folder and re-indexes every document it contains.
+func (s *Service) MoveFolder(sourcePath, destinationPath string) (string, error) {
+	docs, err := s.store.ListFolderDocs(sourcePath)
+	if err != nil {
+		return "", err
+	}
+
+	source, err := s.store.NormalizeFolderPath(sourcePath)
+	if err != nil {
+		return "", fmt.Errorf("source path: %w", err)
+	}
+	destination, err := s.store.MoveFolder(sourcePath, destinationPath)
+	if err != nil {
+		return "", err
+	}
+
+	if s.worker != nil {
+		for _, docPath := range docs {
+			movedPath := strings.TrimPrefix(docPath, source+"/")
+			s.worker.EnqueueDelete(docPath)
+			s.worker.EnqueueUpsert(destination + "/" + movedPath)
+		}
+	}
+	return destination, nil
+}
+
+// DeleteFolder removes a folder. Unless recursive is true the folder must be
+// empty. Documents below the folder are removed from the index.
+func (s *Service) DeleteFolder(path string, recursive bool) ([]string, error) {
+	var docs []string
+	if recursive {
+		var err error
+		docs, err = s.store.ListFolderDocs(path)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if err := s.store.DeleteFolder(path, recursive); err != nil {
+		return nil, err
+	}
+
+	if s.worker != nil {
+		for _, docPath := range docs {
+			s.worker.EnqueueDelete(docPath)
+		}
+	}
+	return docs, nil
+}
+
 func (s *Service) ReadDoc(path string) (*storage.Document, error) {
 	return s.store.Read(path)
 }

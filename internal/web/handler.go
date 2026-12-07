@@ -40,7 +40,12 @@ func NewHandler(svc *service.Service, mcpHandler http.Handler, authToken, webDir
 	h.mux.Handle("GET /api/doc", h.requireAuth(http.HandlerFunc(h.handleReadDoc)))
 	h.mux.Handle("POST /api/doc", h.requireAuth(http.HandlerFunc(h.handleCreateDoc)))
 	h.mux.Handle("PUT /api/doc", h.requireAuth(http.HandlerFunc(h.handleSaveDoc)))
+	h.mux.Handle("POST /api/doc/move", h.requireAuth(http.HandlerFunc(h.handleMoveDoc)))
 	h.mux.Handle("DELETE /api/doc", h.requireAuth(http.HandlerFunc(h.handleDeleteDoc)))
+	h.mux.Handle("GET /api/folders", h.requireAuth(http.HandlerFunc(h.handleListFolders)))
+	h.mux.Handle("POST /api/folder", h.requireAuth(http.HandlerFunc(h.handleCreateFolder)))
+	h.mux.Handle("POST /api/folder/move", h.requireAuth(http.HandlerFunc(h.handleMoveFolder)))
+	h.mux.Handle("DELETE /api/folder", h.requireAuth(http.HandlerFunc(h.handleDeleteFolder)))
 	h.mux.Handle("GET /api/search", h.requireAuth(http.HandlerFunc(h.handleSearch)))
 	h.mux.Handle("POST /api/reindex", h.requireAuth(http.HandlerFunc(h.handleReindex)))
 
@@ -237,6 +242,88 @@ func (h *Handler) handleDeleteDoc(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": docPath})
 }
 
+type moveDocBody struct {
+	SourcePath      string `json:"source_path"`
+	DestinationPath string `json:"destination_path"`
+}
+
+func (h *Handler) handleMoveDoc(w http.ResponseWriter, r *http.Request) {
+	var body moveDocBody
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	doc, err := h.svc.MoveDoc(body.SourcePath, body.DestinationPath)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, doc)
+}
+
+func (h *Handler) handleListFolders(w http.ResponseWriter, r *http.Request) {
+	folders, err := h.svc.ListAllFolders()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	if folders == nil {
+		folders = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"folders": folders})
+}
+
+type folderBody struct {
+	Path string `json:"path"`
+}
+
+func (h *Handler) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
+	var body folderBody
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	folder, err := h.svc.CreateFolder(body.Path)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"folder": folder})
+}
+
+func (h *Handler) handleMoveFolder(w http.ResponseWriter, r *http.Request) {
+	var body moveDocBody
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	folder, err := h.svc.MoveFolder(body.SourcePath, body.DestinationPath)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"folder": folder})
+}
+
+func (h *Handler) handleDeleteFolder(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	folderPath := q.Get("path")
+	recursive := q.Get("recursive") == "true" || q.Get("recursive") == "1"
+
+	deleted, err := h.svc.DeleteFolder(folderPath, recursive)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	if deleted == nil {
+		deleted = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted":           folderPath,
+		"deleted_documents": deleted,
+	})
+}
+
 func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	topK := 10
@@ -284,6 +371,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, storage.ErrAlreadyExists), errors.Is(err, storage.ErrConflict):
 		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, storage.ErrFolderNotEmpty):
+		writeError(w, http.StatusPreconditionRequired, err.Error())
 	default:
 		writeError(w, http.StatusBadRequest, err.Error())
 	}

@@ -107,6 +107,41 @@ export function ancestorFolders(docPath: string): string[] {
   return out;
 }
 
+export function parentFolder(docPath: string): string {
+  const parts = docPath.split("/").filter(Boolean);
+  return parts.slice(0, -1).join("/");
+}
+
+export function joinDocPath(folderPath: string, fileName: string): string {
+  const trimmedFolder = folderPath.replace(/^\/+|\/+$/g, "");
+  const trimmedName = fileName.replace(/^\/+/, "");
+  return trimmedFolder ? `${trimmedFolder}/${trimmedName}` : trimmedName;
+}
+
+/**
+ * Rewrites every stored path that lives below `fromFolder` so it points below
+ * `toFolder`. Used after a folder rename to keep expanded-folder state and the
+ * open document in sync with the new location.
+ */
+export function rewriteFolderPrefix(
+  paths: Iterable<string>,
+  fromFolder: string,
+  toFolder: string,
+): Set<string> {
+  const prefix = `${fromFolder}/`;
+  const out = new Set<string>();
+  for (const p of paths) {
+    if (p === fromFolder) {
+      out.add(toFolder);
+    } else if (p.startsWith(prefix)) {
+      out.add(`${toFolder}/${p.slice(prefix.length)}`);
+    } else {
+      out.add(p);
+    }
+  }
+  return out;
+}
+
 export function filterDocs(docs: DocumentMeta[], query: string): DocumentMeta[] {
   const q = query.trim().toLowerCase();
   if (!q) return docs;

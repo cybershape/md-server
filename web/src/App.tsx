@@ -7,6 +7,7 @@ import {
   Eye,
   FilePlus2,
   FileText,
+  FolderInput,
   KeyRound,
   PanelLeft,
   PencilLine,
@@ -26,6 +27,13 @@ import {
   useState,
 } from "react";
 import { FileTreeSidebar } from "@/components/FileTreeSidebar";
+import {
+  ConfirmDropDialog,
+  CreateFolderDialog,
+  DeleteFolderDialog,
+  MoveDocDialog,
+  RenameFolderDialog,
+} from "@/components/FolderDialogs";
 import { MarkdownEditor, type ViewMode } from "@/components/MarkdownEditor";
 import {
   AuthTokenDialog,
@@ -86,7 +94,11 @@ import {
   savePreferences,
   type UserPreferences,
 } from "@/lib/preferences";
-import { ancestorFolders } from "@/lib/tree";
+import {
+  ancestorFolders,
+  joinDocPath,
+  rewriteFolderPrefix,
+} from "@/lib/tree";
 import { cn } from "@/lib/utils";
 
 const THEME_STORAGE_KEY = "md_server_theme";
@@ -190,6 +202,30 @@ export function App() {
   const [pendingSelectPath, setPendingSelectPath] = useState<string | null>(
     null,
   );
+
+  // Folder management dialog states
+  const [folders, setFolders] = useState<string[]>([]);
+  const [moveDocTargetPath, setMoveDocTargetPath] = useState<string | null>(
+    null,
+  );
+  const [movingDoc, setMovingDoc] = useState(false);
+  const [createFolderDialogOpen, setCreateFolderDialogOpen] = useState(false);
+  const [createFolderParent, setCreateFolderParent] = useState<
+    string | undefined
+  >(undefined);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [renameFolderTarget, setRenameFolderTarget] = useState<string | null>(
+    null,
+  );
+  const [renamingFolder, setRenamingFolder] = useState(false);
+  const [deleteFolderTarget, setDeleteFolderTarget] = useState<string | null>(
+    null,
+  );
+  const [deletingFolder, setDeletingFolder] = useState(false);
+  const [pendingDrop, setPendingDrop] = useState<{
+    docPath: string;
+    folderPath: string;
+  } | null>(null);
 
   const resizeStartRef = useRef<{ x: number; width: number } | null>(null);
   const isDirty = activeDoc !== null && draftContent !== activeDoc.content;
@@ -340,8 +376,14 @@ export function App() {
         const healthData = await api.health();
         setHealth(healthData);
 
-        const list = await api.listDocs("", tokenOverride);
+        // The folder list is only used by the move dialogs, so a failure here
+        // must not block the document tree from rendering.
+        const [list, folderList] = await Promise.all([
+          api.listDocs("", tokenOverride),
+          api.listFolders().catch(() => [] as string[]),
+        ]);
         setDocs(list);
+        setFolders(folderList);
         setAuthRequiredError(false);
 
         // Auto-expand top-level folders only on first visit when no saved state exists
@@ -563,6 +605,210 @@ export function App() {
     }
   };
 
+  /**
+    * Keeps the open document, the URL and the expanded folders in sync after a
+    * document has been moved to a new path.
+    */
+  const applyDocPathChange = useCallback(
+    (sourcePath: string, destinationPath: string) => {
+      setDocs((prev) =>
+        prev.map((d) =>
+          d.path === sourcePath ? { ...d, path: destinationPath } : d,
+        ),
+      );
+      folderStateReadyRef.current = true;
+      setExpandedFolders((prev) => {
+        const next = new Set(prev);
+        for (const folder of ancestorFolders(destinationPath)) {
+          next.add(folder);
+        }
+        return next;
+      });
+      setActiveDoc((prev) =>
+        prev && prev.path === sourcePath
+          ? { ...prev, path: destinationPath }
+          : prev,
+      );
+      syncDocToURL(destinationPath);
+    },
+    [],
+  );
+
+  const handleMoveDoc = async (
+    sourcePath: string,
+    destinationPath: string,
+  ): Promise<void> => {
+    setMovingDoc(true);
+    try {
+      const moved = await api.moveDoc(sourcePath, destinationPath);
+      applyDocPathChange(sourcePath, moved.path);
+      setMoveDocTargetPath(null);
+      await refreshWorkspace();
+      toastManager.add({
+        title: "文档已移动",
+        description: `${sourcePath} → ${moved.path}`,
+        type: "success",
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setMoveDocTargetPath(null);
+        handleUnauthorized();
+        return;
+      }
+      throw err;
+    } finally {
+      setMovingDoc(false);
+    }
+  };
+
+  const handleDropDocToFolder = (
+    docPath: string,
+    folderPath: string,
+  ): void => {
+    const fileName = docPath.split("/").filter(Boolean).pop() ?? "";
+    if (!fileName) return;
+
+    const destination = joinDocPath(folderPath, fileName);
+    if (destination === docPath) return;
+
+    setPendingDrop({ docPath, folderPath });
+  };
+
+  const handleConfirmDrop = (docPath: string, folderPath: string): void => {
+    const fileName = docPath.split("/").filter(Boolean).pop() ?? "";
+    if (!fileName) return;
+
+    setPendingDrop(null);
+    void handleMoveDoc(docPath, joinDocPath(folderPath, fileName)).catch(
+      (err: unknown) => {
+        toastManager.add({
+          title: "移动失败",
+          description: err instanceof Error ? err.message : "未知错误",
+          type: "error",
+        });
+      },
+    );
+  };
+
+  const handleCreateFolder = async (folderPath: string): Promise<void> => {
+    setCreatingFolder(true);
+    try {
+      const created = await api.createFolder(folderPath);
+      setCreateFolderDialogOpen(false);
+      await refreshWorkspace();
+      folderStateReadyRef.current = true;
+      setExpandedFolders((prev) => {
+        const next = new Set(prev);
+        for (const folder of ancestorFolders(`${created.folder}/placeholder`)) {
+          next.add(folder);
+        }
+        return next;
+      });
+      toastManager.add({
+        title: "目录已创建",
+        description: created.folder,
+        type: "success",
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setCreateFolderDialogOpen(false);
+        handleUnauthorized();
+        return;
+      }
+      throw err;
+    } finally {
+      setCreatingFolder(false);
+    }
+  };
+
+  const handleRenameFolder = async (
+    sourcePath: string,
+    destinationPath: string,
+  ): Promise<void> => {
+    setRenamingFolder(true);
+    try {
+      const moved = await api.moveFolder(sourcePath, destinationPath);
+      setRenameFolderTarget(null);
+
+      const prefix = `${sourcePath}/`;
+      const activePath = activeDoc?.path;
+      if (activePath?.startsWith(prefix)) {
+        const nextPath = `${moved.folder}/${activePath.slice(prefix.length)}`;
+        setActiveDoc((prev) => (prev ? { ...prev, path: nextPath } : prev));
+        syncDocToURL(nextPath);
+      }
+      folderStateReadyRef.current = true;
+      setExpandedFolders((prev) =>
+        rewriteFolderPrefix(prev, sourcePath, moved.folder),
+      );
+      await refreshWorkspace();
+      toastManager.add({
+        title: "目录已移动",
+        description: `${sourcePath} → ${moved.folder}`,
+        type: "success",
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setRenameFolderTarget(null);
+        handleUnauthorized();
+        return;
+      }
+      throw err;
+    } finally {
+      setRenamingFolder(false);
+    }
+  };
+
+  const handleDeleteFolder = async (
+    folderPath: string,
+    recursive: boolean,
+  ): Promise<void> => {
+    setDeletingFolder(true);
+    try {
+      const result = await api.deleteFolder(folderPath, recursive);
+      setDeleteFolderTarget(null);
+
+      if (activeDoc?.path.startsWith(`${folderPath}/`)) {
+        setActiveDoc(null);
+        setDraftContent("");
+        syncDocToURL(null);
+      }
+      folderStateReadyRef.current = true;
+      setExpandedFolders((prev) => {
+        const prefix = `${folderPath}/`;
+        const next = new Set<string>();
+        for (const folder of prev) {
+          if (folder !== folderPath && !folder.startsWith(prefix)) {
+            next.add(folder);
+          }
+        }
+        return next;
+      });
+      await refreshWorkspace();
+      toastManager.add({
+        title: "目录已删除",
+        description:
+          result.deleted_documents.length > 0
+            ? `${folderPath}（含 ${result.deleted_documents.length} 篇文档）`
+            : folderPath,
+        type: "info",
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setDeleteFolderTarget(null);
+        handleUnauthorized();
+        return;
+      }
+      toastManager.add({
+        title: "删除目录失败",
+        description: err instanceof Error ? err.message : "未知错误",
+        type: "error",
+      });
+    } finally {
+      setDeletingFolder(false);
+    }
+  };
+
   const handleReindex = async () => {
     setReindexing(true);
     try {
@@ -658,6 +904,14 @@ export function App() {
               setCreateDialogOpen(true);
             }}
             onRequestDeleteDoc={(path) => setDeleteTargetPath(path)}
+            onRequestMoveDoc={(path) => setMoveDocTargetPath(path)}
+            onRequestCreateFolder={(folder) => {
+              setCreateFolderParent(folder);
+              setCreateFolderDialogOpen(true);
+            }}
+            onRequestRenameFolder={(path) => setRenameFolderTarget(path)}
+            onRequestDeleteFolder={(path) => setDeleteFolderTarget(path)}
+            onDropDocToFolder={handleDropDocToFolder}
             onOpenSearch={() => setSearchOpen(true)}
             onOpenAuth={() => setAuthDialogOpen(true)}
             onOpenSettings={() => setSettingsOpen(true)}
@@ -900,6 +1154,23 @@ export function App() {
                       <Button
                         variant="ghost"
                         size="icon-xs"
+                        onClick={() => setMoveDocTargetPath(activeDoc.path)}
+                        aria-label="移动文档到其它目录"
+                        className="text-muted-foreground hover:text-foreground"
+                      >
+                        <FolderInput className="size-3.5" />
+                      </Button>
+                    }
+                  />
+                  <TooltipPopup>移动到其它目录</TooltipPopup>
+                </Tooltip>
+
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
                         onClick={() => setDeleteTargetPath(activeDoc.path)}
                         aria-label="删除文档"
                         className="text-muted-foreground hover:text-destructive-foreground"
@@ -1132,6 +1403,49 @@ export function App() {
         deleting={deletingDoc}
         onClose={() => setDeleteTargetPath(null)}
         onConfirm={handleDeleteDoc}
+      />
+
+      <MoveDocDialog
+        docPath={moveDocTargetPath}
+        folders={folders}
+        submitting={movingDoc}
+        onClose={() => setMoveDocTargetPath(null)}
+        onSubmit={handleMoveDoc}
+      />
+
+      <CreateFolderDialog
+        open={createFolderDialogOpen}
+        initialParent={createFolderParent}
+        submitting={creatingFolder}
+        onOpenChange={setCreateFolderDialogOpen}
+        onSubmit={handleCreateFolder}
+      />
+
+      <RenameFolderDialog
+        folderPath={renameFolderTarget}
+        submitting={renamingFolder}
+        onClose={() => setRenameFolderTarget(null)}
+        onSubmit={handleRenameFolder}
+      />
+
+      <DeleteFolderDialog
+        folderPath={deleteFolderTarget}
+        documentCount={
+          deleteFolderTarget
+            ? docs.filter((d) => d.path.startsWith(`${deleteFolderTarget}/`))
+                .length
+            : 0
+        }
+        deleting={deletingFolder}
+        onClose={() => setDeleteFolderTarget(null)}
+        onConfirm={handleDeleteFolder}
+      />
+
+      <ConfirmDropDialog
+        pending={pendingDrop}
+        submitting={movingDoc}
+        onClose={() => setPendingDrop(null)}
+        onConfirm={handleConfirmDrop}
       />
 
       <AuthTokenDialog

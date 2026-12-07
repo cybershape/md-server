@@ -171,6 +171,55 @@ export const api = {
     );
   },
 
+  moveDoc(sourcePath: string, destinationPath: string): Promise<Document> {
+    return request<Document>("/api/doc/move", {
+      method: "POST",
+      body: JSON.stringify({
+        source_path: sourcePath,
+        destination_path: destinationPath,
+      }),
+    });
+  },
+
+  async listFolders(): Promise<string[]> {
+    const data = await request<{ folders: string[] }>("/api/folders");
+    return data.folders ?? [];
+  },
+
+  createFolder(folderPath: string): Promise<{ folder: string }> {
+    return request<{ folder: string }>("/api/folder", {
+      method: "POST",
+      body: JSON.stringify({ path: folderPath }),
+    });
+  },
+
+  moveFolder(
+    sourcePath: string,
+    destinationPath: string,
+  ): Promise<{ folder: string }> {
+    return request<{ folder: string }>("/api/folder/move", {
+      method: "POST",
+      body: JSON.stringify({
+        source_path: sourcePath,
+        destination_path: destinationPath,
+      }),
+    });
+  },
+
+  deleteFolder(
+    folderPath: string,
+    recursive = false,
+  ): Promise<{ deleted: string; deleted_documents: string[] }> {
+    const qs = new URLSearchParams({ path: folderPath });
+    if (recursive) {
+      qs.set("recursive", "true");
+    }
+    return request<{ deleted: string; deleted_documents: string[] }>(
+      `/api/folder?${qs.toString()}`,
+      { method: "DELETE" },
+    );
+  },
+
   search(
     query: string,
     mode: SearchMode = "hybrid",
