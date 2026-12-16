@@ -128,12 +128,26 @@ func (s *Store) fullPath(relPath string) string {
 }
 
 func (s *Store) List(prefix string) ([]DocumentMeta, error) {
+	var docs []DocumentMeta
+	err := s.WalkDocuments(prefix, func(doc DocumentMeta, _ string) error {
+		docs = append(docs, doc)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(docs, func(i, j int) bool {
+		return docs[i].Path < docs[j].Path
+	})
+	return docs, nil
+}
+
+func (s *Store) WalkDocuments(prefix string, visit func(DocumentMeta, string) error) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	normPrefix := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(prefix), "\\", "/"), "/")
 
-	var docs []DocumentMeta
 	err := filepath.WalkDir(s.rootDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -149,9 +163,19 @@ func (s *Store) List(prefix string) ([]DocumentMeta, error) {
 			return nil
 		}
 		if d.IsDir() {
+			if normPrefix != "" {
+				rel, err := filepath.Rel(s.rootDir, p)
+				if err != nil {
+					return err
+				}
+				dir := filepath.ToSlash(rel) + "/"
+				if !strings.HasPrefix(normPrefix, dir) && !strings.HasPrefix(dir, normPrefix) {
+					return filepath.SkipDir
+				}
+			}
 			return nil
 		}
-		if !strings.HasSuffix(strings.ToLower(name), ".md") {
+		if !d.Type().IsRegular() || !strings.HasSuffix(strings.ToLower(name), ".md") {
 			return nil
 		}
 
@@ -172,22 +196,18 @@ func (s *Store) List(prefix string) ([]DocumentMeta, error) {
 		if err != nil {
 			return err
 		}
-		docs = append(docs, DocumentMeta{
+		content := string(raw)
+		return visit(DocumentMeta{
 			Path:      relSlash,
-			Title:     extractTitle(relSlash, string(raw)),
+			Title:     extractTitle(relSlash, content),
 			Size:      info.Size(),
 			UpdatedAt: info.ModTime().UTC(),
-		})
-		return nil
+		}, content)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("walk docs dir: %w", err)
+		return fmt.Errorf("walk docs dir: %w", err)
 	}
-
-	sort.Slice(docs, func(i, j int) bool {
-		return docs[i].Path < docs[j].Path
-	})
-	return docs, nil
+	return nil
 }
 
 func (s *Store) ListFolders(prefix string) ([]string, error) {
@@ -522,38 +542,16 @@ func (s *Store) Edit(rawPath, oldStr, newStr string, replaceAll bool) (*Document
 	if oldStr == "" {
 		return nil, fmt.Errorf("%w: old_string must not be empty", ErrEditNotFound)
 	}
-	relPath, err := s.NormalizePath(rawPath)
-	if err != nil {
-		return nil, err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	doc, err := s.readLocked(relPath)
-	if err != nil {
-		return nil, err
-	}
-
-	count := strings.Count(doc.Content, oldStr)
-	if count == 0 {
-		return nil, ErrEditNotFound
-	}
-	if count > 1 && !replaceAll {
-		return nil, fmt.Errorf("%w (%d occurrences)", ErrEditAmbiguous, count)
-	}
-
-	var updated string
-	if replaceAll {
-		updated = strings.ReplaceAll(doc.Content, oldStr, newStr)
-	} else {
-		updated = strings.Replace(doc.Content, oldStr, newStr, 1)
-	}
-
-	if err := s.writeAtomicLocked(s.fullPath(relPath), []byte(updated)); err != nil {
-		return nil, err
-	}
-	return s.readLocked(relPath)
+	return s.Update(rawPath, "", func(content string) (string, error) {
+		count := strings.Count(content, oldStr)
+		if count == 0 {
+			return "", ErrEditNotFound
+		}
+		if count > 1 && !replaceAll {
+			return "", fmt.Errorf("%w (%d occurrences)", ErrEditAmbiguous, count)
+		}
+		return strings.ReplaceAll(content, oldStr, newStr), nil
+	})
 }
 
 func (s *Store) Move(rawSource, rawDestination string) (*Document, error) {
