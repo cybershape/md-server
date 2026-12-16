@@ -443,6 +443,22 @@ func (e *ZvecEngine) DeleteDocument(_ context.Context, docPath string) error {
 	return nil
 }
 
+func searchPathFilter(prefix string) (string, error) {
+	prefix = strings.Trim(strings.ReplaceAll(strings.TrimSpace(prefix), "\\", "/"), "/")
+	if prefix == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(prefix, 0) {
+		return "", errors.New("path prefix contains NUL")
+	}
+	literal := escapeFilterLiteral(prefix)
+	if strings.HasSuffix(strings.ToLower(prefix), ".md") {
+		return fmt.Sprintf("%s = '%s'", fieldDocPath, literal), nil
+	}
+	const afterSlash = '/' + 1
+	return fmt.Sprintf("%s >= '%s/' AND %s < '%s%c'", fieldDocPath, literal, fieldDocPath, literal, afterSlash), nil
+}
+
 func (e *ZvecEngine) Search(_ context.Context, req SearchRequest, queryVector []float32) ([]SearchHit, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -454,10 +470,9 @@ func (e *ZvecEngine) Search(_ context.Context, req SearchRequest, queryVector []
 	if topK <= 0 {
 		topK = 10
 	}
-	fetchK := topK
-	prefix := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(req.PathPrefix), "\\", "/"), "/")
-	if prefix != "" {
-		fetchK = max(topK*4, 40)
+	filter, err := searchPathFilter(req.PathPrefix)
+	if err != nil {
+		return nil, err
 	}
 
 	mode := req.Mode
@@ -468,20 +483,17 @@ func (e *ZvecEngine) Search(_ context.Context, req SearchRequest, queryVector []
 		mode = SearchModeFTS
 	}
 
-	var (
-		docs []*zvec.Doc
-		err  error
-	)
+	var docs []*zvec.Doc
 	switch mode {
 	case SearchModeFTS:
-		docs, err = e.queryFTSLocked(req.Query, fetchK)
+		docs, err = e.queryFTSLocked(req.Query, topK, filter)
 	case SearchModeVector:
 		if len(queryVector) == 0 {
 			return nil, errors.New("vector search requires a query embedding")
 		}
-		docs, err = e.queryVectorLocked(queryVector, fetchK)
+		docs, err = e.queryVectorLocked(queryVector, topK, filter)
 	case SearchModeHybrid:
-		docs, err = e.queryHybridLocked(req.Query, queryVector, fetchK)
+		docs, err = e.queryHybridLocked(req.Query, queryVector, topK, filter)
 	default:
 		return nil, fmt.Errorf("unsupported search mode %q", req.Mode)
 	}
@@ -493,9 +505,6 @@ func (e *ZvecEngine) Search(_ context.Context, req SearchRequest, queryVector []
 	hits := make([]SearchHit, 0, min(len(docs), topK))
 	for _, d := range docs {
 		docPath, _ := d.GetStringField(fieldDocPath)
-		if prefix != "" && !strings.HasPrefix(docPath, prefix) {
-			continue
-		}
 		heading, _ := d.GetStringField(fieldHeading)
 		content, _ := d.GetStringField(fieldContent)
 		startLine, _ := d.GetInt32Field(fieldStartLine)
@@ -517,7 +526,25 @@ func (e *ZvecEngine) Search(_ context.Context, req SearchRequest, queryVector []
 	return hits, nil
 }
 
-func (e *ZvecEngine) queryFTSLocked(queryText string, topK int) ([]*zvec.Doc, error) {
+type zvecSearchQuery interface {
+	SetFilter(string) error
+	SetTopK(int) error
+	SetOutputFields([]string) error
+}
+
+func configureSearchQuery(q zvecSearchQuery, topK int, filter string) error {
+	if filter != "" {
+		if err := q.SetFilter(filter); err != nil {
+			return err
+		}
+	}
+	if err := q.SetTopK(topK); err != nil {
+		return err
+	}
+	return q.SetOutputFields(searchOutputFields())
+}
+
+func (e *ZvecEngine) queryFTSLocked(queryText string, topK int, filter string) ([]*zvec.Doc, error) {
 	q := zvec.NewSearchQuery()
 	defer q.Destroy()
 
@@ -533,16 +560,13 @@ func (e *ZvecEngine) queryFTSLocked(queryText string, topK int) ([]*zvec.Doc, er
 	if err := q.SetFTS(fts); err != nil {
 		return nil, err
 	}
-	if err := q.SetTopK(topK); err != nil {
-		return nil, err
-	}
-	if err := q.SetOutputFields(searchOutputFields()); err != nil {
+	if err := configureSearchQuery(q, topK, filter); err != nil {
 		return nil, err
 	}
 	return e.collection.Query(q)
 }
 
-func (e *ZvecEngine) queryVectorLocked(vec []float32, topK int) ([]*zvec.Doc, error) {
+func (e *ZvecEngine) queryVectorLocked(vec []float32, topK int, filter string) ([]*zvec.Doc, error) {
 	q := zvec.NewSearchQuery()
 	defer q.Destroy()
 
@@ -552,16 +576,13 @@ func (e *ZvecEngine) queryVectorLocked(vec []float32, topK int) ([]*zvec.Doc, er
 	if err := q.SetQueryVector(vec); err != nil {
 		return nil, err
 	}
-	if err := q.SetTopK(topK); err != nil {
-		return nil, err
-	}
-	if err := q.SetOutputFields(searchOutputFields()); err != nil {
+	if err := configureSearchQuery(q, topK, filter); err != nil {
 		return nil, err
 	}
 	return e.collection.Query(q)
 }
 
-func (e *ZvecEngine) queryHybridLocked(queryText string, vec []float32, topK int) ([]*zvec.Doc, error) {
+func (e *ZvecEngine) queryHybridLocked(queryText string, vec []float32, topK int, filter string) ([]*zvec.Doc, error) {
 	mq := zvec.NewMultiQuery()
 	defer mq.Destroy()
 
@@ -605,13 +626,9 @@ func (e *ZvecEngine) queryHybridLocked(queryText string, vec []float32, topK int
 	if err := mq.SetRerankRRF(defaultRRFConst); err != nil {
 		return nil, err
 	}
-	if err := mq.SetTopK(topK); err != nil {
+	if err := configureSearchQuery(mq, topK, filter); err != nil {
 		return nil, err
 	}
-	if err := mq.SetOutputFields(searchOutputFields()); err != nil {
-		return nil, err
-	}
-
 	return e.collection.MultiQuery(mq)
 }
 

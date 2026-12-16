@@ -4,6 +4,7 @@ package index
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -34,19 +35,14 @@ func (e *deterministicEmbedder) Embed(_ context.Context, texts []string) ([][]fl
 	return out, nil
 }
 
-func TestZvecEngineIntegration(t *testing.T) {
+func openTestZvec(t *testing.T) *ZvecEngine {
+	t.Helper()
 	libName := "libzvec_c_api.so"
 	if runtime.GOOS == "darwin" {
 		libName = "libzvec_c_api.dylib"
 	}
-	tmpDir := t.TempDir()
-	store, err := storage.New(filepath.Join(tmpDir, "docs"))
-	if err != nil {
-		t.Fatalf("storage.New: %v", err)
-	}
-
 	eng, err := OpenZvec(ZvecOptions{
-		IndexDir:    filepath.Join(tmpDir, "zvec"),
+		IndexDir:    filepath.Join(t.TempDir(), "zvec"),
 		LibraryPath: filepath.Join("..", "..", "lib", runtime.GOOS+"_"+runtime.GOARCH, libName),
 		Tokenizer:   "jieba",
 		VectorDim:   4,
@@ -54,8 +50,18 @@ func TestZvecEngineIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenZvec: %v", err)
 	}
-	defer eng.Close()
+	t.Cleanup(func() { eng.Close() })
+	return eng
+}
 
+func TestZvecEngineIntegration(t *testing.T) {
+	tmpDir := t.TempDir()
+	store, err := storage.New(filepath.Join(tmpDir, "docs"))
+	if err != nil {
+		t.Fatalf("storage.New: %v", err)
+	}
+
+	eng := openTestZvec(t)
 	ctx := context.Background()
 	emb := &deterministicEmbedder{}
 	worker := NewWorker(store, eng, emb, 260, 1, 10*time.Millisecond, 2, nil)
@@ -165,5 +171,64 @@ func TestZvecEngineIntegration(t *testing.T) {
 	}
 	if len(paths) != 1 || paths[0] != "notes/arch.md" {
 		t.Fatalf("expected only notes/arch.md indexed after orphan cleanup, got %v", paths)
+	}
+}
+
+func TestZvecSearchPathPrefix(t *testing.T) {
+	eng := openTestZvec(t)
+	ctx := context.Background()
+	queryVector := []float32{1, 0, 0, 0}
+	const target = "projects/foo/notes/target.md"
+	const special = `projects/it's_100%/owner's.md`
+	var chunks []IndexedChunk
+	add := func(path, content string, vector []float32) {
+		id := fmt.Sprint(len(chunks))
+		chunks = append(chunks, IndexedChunk{ChunkID: id, TextHash: id, DocPath: path, Content: content, Vector: vector})
+	}
+	for i := range 96 {
+		add(fmt.Sprintf("projects/foobar/%d.md", i), "needle needle needle", queryVector)
+	}
+	add(target+".copy.md", "needle needle", []float32{1, 0.5, 0, 0})
+	add(target, "needle with extra words", []float32{1, 1, 0, 0})
+	add("projects/it's_100more/other.md", "needle needle", queryVector)
+	add(special, "needle with extra words", []float32{1, 1, 0, 0})
+	if err := eng.ApplyChunkDiff(ctx, nil, chunks); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.collection.Optimize(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Search(ctx, SearchRequest{Mode: SearchModeFTS, Query: "needle", PathPrefix: "projects/foo\x00"}, nil); err == nil {
+		t.Fatal("expected error for NUL in path prefix")
+	}
+
+	for _, mode := range []SearchMode{SearchModeFTS, SearchModeVector, SearchModeHybrid} {
+		t.Run(string(mode), func(t *testing.T) {
+			for _, tc := range []struct {
+				prefix string
+				want   string
+			}{
+				{"projects/foo", target + ".copy.md"},
+				{`\projects\foo\`, target + ".copy.md"},
+				{target, target},
+				{"projects/it's_100%", special},
+				{special, special},
+				{"projects/missing", ""},
+				{"missing' OR doc_path = 'projects/foobar/1.md", ""},
+			} {
+				req := SearchRequest{Query: "needle", Mode: mode, TopK: 1, PathPrefix: tc.prefix}
+				hits, err := eng.Search(ctx, req, queryVector)
+				if err != nil {
+					t.Errorf("prefix %q: %v", tc.prefix, err)
+					continue
+				}
+				if tc.want == "" && len(hits) == 0 {
+					continue
+				}
+				if len(hits) != 1 || hits[0].DocPath != tc.want {
+					t.Errorf("prefix %q: want %q, got %+v", tc.prefix, tc.want, hits)
+				}
+			}
+		})
 	}
 }
