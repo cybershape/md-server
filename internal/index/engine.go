@@ -7,23 +7,33 @@ type SearchMode string
 const (
 	SearchModeHybrid SearchMode = "hybrid"
 	SearchModeFTS    SearchMode = "fts"
+	SearchModeExact  SearchMode = "exact"
 	SearchModeVector SearchMode = "vector"
 )
 
 type SearchRequest struct {
-	Query      string
-	Mode       SearchMode
-	TopK       int
-	PathPrefix string
+	Query           string
+	Mode            SearchMode
+	TopK            int
+	PathPrefix      string
+	Rerank          *bool
+	MinScore        *float64
+	Explain         bool
+	GroupBy         string
+	MaxChunksPerDoc int
+	Output          string
+	SnippetChars    int
 }
 
 type SearchHit struct {
-	ChunkID   string  `json:"chunk_id"`
+	ChunkID   string  `json:"chunk_id,omitempty"`
+	Path      string  `json:"path"`
 	DocPath   string  `json:"doc_path"`
+	Title     string  `json:"title,omitempty"`
 	Heading   string  `json:"heading,omitempty"`
-	Content   string  `json:"content"`
-	StartLine int     `json:"start_line"`
-	EndLine   int     `json:"end_line"`
+	Content   string  `json:"content,omitempty"`
+	StartLine int     `json:"start_line,omitempty"`
+	EndLine   int     `json:"end_line,omitempty"`
 	Score     float32 `json:"score"`
 }
 

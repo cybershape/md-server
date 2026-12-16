@@ -114,8 +114,8 @@ func TestMCPStreamableHTTPTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 9 {
-		t.Fatalf("expected 9 MCP tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != 10 {
+		t.Fatalf("expected 10 MCP tools, got %d", len(tools.Tools))
 	}
 	foundMove := false
 	for _, tool := range tools.Tools {
@@ -243,4 +243,69 @@ func TestMCPStreamableHTTPTools(t *testing.T) {
 	if source, err := store.Read(destinationPath); err != nil || source.Content != doc.Content {
 		t.Fatalf("source changed after rejected move: got %+v, %v", source, err)
 	}
+}
+
+func TestMCPDocumentWorkflow(t *testing.T) {
+	store, err := storage.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := service.New(store, noopEngine{}, embedding.NewNoop(4), nil)
+	httpSrv := httptest.NewServer(New(svc).StreamableHTTPHandler(nil))
+	defer httpSrv.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.1.0"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: httpSrv.URL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	call := func(name string, args map[string]any, wantErr bool) map[string]any {
+		t.Helper()
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.IsError != wantErr {
+			t.Fatalf("%s: %+v", name, res.Content)
+		}
+		if wantErr {
+			return nil
+		}
+		return res.StructuredContent.(map[string]any)
+	}
+	const path = "projects/foo/test.md"
+	created := call("create_document", map[string]any{"path": path, "content": "# 笔记\n## 本周\n记录 TASK-123\n", "return_content": false}, false)
+	if _, ok := created["content"]; ok || created["hash"] == nil || created["title"] != "笔记" {
+		t.Fatalf("create: %+v", created)
+	}
+	list := call("list_documents", map[string]any{"path_prefix": "projects/foo/"}, false)
+	if len(list["documents"].([]any)) != 1 {
+		t.Fatalf("list: %+v", list)
+	}
+	result := call("search_documents", map[string]any{"query": "TASK-123", "mode": "exact", "prefix": "projects/foo", "limit": 1, "explain": true}, false)
+	hit := result["hits"].([]any)[0].(map[string]any)
+	if hit["path"] != path || hit["doc_path"] != path || hit["title"] != "笔记" || result["diagnostics"] == nil {
+		t.Fatalf("search: %+v", result)
+	}
+	doc := call("read_document", map[string]any{"path": hit["path"], "offset": hit["start_line"], "limit": 1, "include_outline": true}, false)
+	if doc["content"] != "记录 TASK-123\n" || doc["hash"] != created["hash"] || len(doc["outline"].([]any)) != 2 {
+		t.Fatalf("read: %+v", doc)
+	}
+	args := map[string]any{"path": path, "heading": "本周", "position": "start", "expected_hash": doc["hash"], "content": "新增", "return_content": false}
+	appended := call("append_document", args, false)
+	if _, ok := appended["content"]; ok || appended["hash"] == created["hash"] {
+		t.Fatalf("append: %+v", appended)
+	}
+	call("append_document", args, true)
+	section := call("read_document", map[string]any{"path_or_id": path, "heading": "本周"}, false)
+	if section["content"] != "## 本周\n新增\n记录 TASK-123\n" || section["hash"] != appended["hash"] {
+		t.Fatalf("section: %+v", section)
+	}
+	result = call("search_documents", map[string]any{"query": "missing", "mode": "fts", "rerank": false, "min_score": 0}, false)
+	if hits, ok := result["hits"].([]any); !ok || len(hits) != 0 || result["diagnostics"] != nil {
+		t.Fatalf("empty: %+v", result)
+	}
+	call("search_documents", map[string]any{"query": "x", "limit": 1, "top_k": 2}, true)
+	call("list_documents", map[string]any{"prefix": "a", "path_prefix": "b"}, true)
+	call("read_document", map[string]any{"path": path, "tail": 1, "offset": 1}, true)
 }

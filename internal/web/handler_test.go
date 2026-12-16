@@ -193,6 +193,83 @@ func TestWebAPIAndAuthAndMCPMount(t *testing.T) {
 	}
 }
 
+func TestParseSearchRequest(t *testing.T) {
+	for _, tc := range []struct {
+		query string
+		want  index.SearchRequest
+	}{
+		{"q=vector", index.SearchRequest{Query: "vector", TopK: 10}},
+		{"q=vector&prefix=guides%2F&top_k=3&mode=fts", index.SearchRequest{
+			Query: "vector", PathPrefix: "guides/", TopK: 3, Mode: "fts",
+		}},
+		{"q=vector&prefix=guides&path_prefix=guides&top_k=3&limit=03&rerank=true&min_score=0.75", index.SearchRequest{
+			Query: "vector", PathPrefix: "guides", TopK: 3, Rerank: new(true), MinScore: new(0.75),
+		}},
+		{"q=two+words&mode=hybrid&path_prefix=guides%2F&limit=2&rerank=false&min_score=0&explain=1&group_by=document&max_chunks_per_doc=3&output=snippet&snippet_chars=120", index.SearchRequest{
+			Query: "two words", Mode: "hybrid", PathPrefix: "guides/", TopK: 2,
+			Rerank: new(false), MinScore: new(0.0), Explain: true, GroupBy: "document",
+			MaxChunksPerDoc: 3, Output: "snippet", SnippetChars: 120,
+		}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			got, err := parseSearchRequest(tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("request = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWebSearch(t *testing.T) {
+	store, err := storage.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := service.New(store, newMemoryEngine(), embedding.NewNoop(4), nil)
+	for _, path := range []string{"another.md", "guides/a.md", "guides/b.md"} {
+		if _, err := svc.CreateDoc(path, "A vector search example."); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := NewHandler(svc, nil, "", "")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/search?q=vector&mode=exact&path_prefix=guides%2F&limit=1&explain=true", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("search status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp service.SearchResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Query != "vector" || resp.EffectiveMode != index.SearchModeExact || resp.Diagnostics == nil ||
+		len(resp.Hits) != 1 || !strings.HasPrefix(resp.Hits[0].DocPath, "guides/") {
+		t.Fatalf("unexpected search response: %+v", resp)
+	}
+
+	for _, query := range []string{
+		"prefix=a&path_prefix=b", "top_k=2&limit=3", "q=other", "limit=2&limit=bad",
+		"top_k=bad", "limit=", "top_k=2&limit=bad", "max_chunks_per_doc=1.2", "snippet_chars=bad",
+		"rerank=bad", "explain=", "min_score=bad", "min_score=NaN", "min_score=Inf",
+		"prefix=%ZZ", "mode=unknown", "mode=exact&min_score=0", "mode=exact&rerank=true",
+		"group_by=unknown", "output=unknown", "max_chunks_per_doc=-1", "snippet_chars=-1",
+	} {
+		t.Run(query, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/search?q=vector&"+query, nil))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("search status = %d body=%s", rec.Code, rec.Body.String())
+			}
+			var body map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["error"] == "" {
+				t.Fatalf("invalid error response: %s", rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestWebStaticDirAndSPAFallback(t *testing.T) {
 	store, err := storage.New(t.TempDir())
 	if err != nil {

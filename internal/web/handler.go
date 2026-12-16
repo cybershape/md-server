@@ -5,8 +5,10 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -324,20 +326,82 @@ func (h *Handler) handleDeleteFolder(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	topK := 10
-	if raw := q.Get("top_k"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			topK = n
+func parseSearchRequest(rawQuery string) (index.SearchRequest, error) {
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return index.SearchRequest{}, errors.New("invalid search query string")
+	}
+	for key, values := range q {
+		for _, value := range values[1:] {
+			if value != values[0] {
+				return index.SearchRequest{}, fmt.Errorf("conflicting values for %s", key)
+			}
 		}
 	}
-	resp, err := h.svc.Search(r.Context(), index.SearchRequest{
+	req := index.SearchRequest{
 		Query:      q.Get("q"),
 		Mode:       index.SearchMode(q.Get("mode")),
-		TopK:       topK,
+		TopK:       10,
 		PathPrefix: q.Get("prefix"),
-	})
+		GroupBy:    q.Get("group_by"),
+		Output:     q.Get("output"),
+	}
+	if q.Has("path_prefix") {
+		if q.Has("prefix") && req.PathPrefix != q.Get("path_prefix") {
+			return index.SearchRequest{}, errors.New("conflicting prefix and path_prefix")
+		}
+		req.PathPrefix = q.Get("path_prefix")
+	}
+	for _, key := range []string{"top_k", "limit", "max_chunks_per_doc", "snippet_chars"} {
+		if !q.Has(key) {
+			continue
+		}
+		n, err := strconv.Atoi(q.Get(key))
+		if err != nil {
+			return index.SearchRequest{}, fmt.Errorf("invalid %s", key)
+		}
+		switch key {
+		case "top_k", "limit":
+			if key == "limit" && q.Has("top_k") && req.TopK != n {
+				return index.SearchRequest{}, errors.New("conflicting top_k and limit")
+			}
+			req.TopK = n
+		case "max_chunks_per_doc":
+			req.MaxChunksPerDoc = n
+		case "snippet_chars":
+			req.SnippetChars = n
+		}
+	}
+	if q.Has("rerank") {
+		rerank, err := strconv.ParseBool(q.Get("rerank"))
+		if err != nil {
+			return index.SearchRequest{}, errors.New("invalid rerank")
+		}
+		req.Rerank = &rerank
+	}
+	if q.Has("min_score") {
+		score, err := strconv.ParseFloat(q.Get("min_score"), 64)
+		if err != nil {
+			return index.SearchRequest{}, errors.New("invalid min_score")
+		}
+		req.MinScore = &score
+	}
+	if q.Has("explain") {
+		req.Explain, err = strconv.ParseBool(q.Get("explain"))
+		if err != nil {
+			return index.SearchRequest{}, errors.New("invalid explain")
+		}
+	}
+	return req, nil
+}
+
+func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
+	req, err := parseSearchRequest(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := h.svc.Search(r.Context(), req)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -365,7 +429,7 @@ func decodeJSON(r *http.Request, dst any) error {
 
 func writeServiceError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, storage.ErrInvalidPath):
+	case errors.Is(err, service.ErrInvalidSearch), errors.Is(err, storage.ErrInvalidPath):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, storage.ErrNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
