@@ -54,7 +54,7 @@
    - Zvec 索引只作为可重建的派生视图；写操作必须先成功落盘 `.md`，再异步更新索引。
    - 不允许只写 Zvec 不写磁盘文件。
 2. **默认 `CGO_ENABLED=0`（purego 运行时 FFI）**
-   - `zvec-go` v0.8.0 在 `CGO_ENABLED=0` 下通过 `purego` 动态加载 `libzvec_c_api.so`/`.dylib`，编译无需 C 编译器。
+   - `zvec-go` v0.9.0 在 `CGO_ENABLED=0` 下通过 `purego` 动态加载 `libzvec_c_api.so`/`.dylib`，编译无需 C 编译器。
    - 运行真实 Zvec 引擎前需确保动态库已下载到 `./lib` 或通过 `ZVEC_LIBRARY_PATH` 指定。
 3. **严格释放 Zvec 原生资源**
    - `zvec-go` 包装了 C++ 对象，不受 Go GC 管理。凡创建 `Doc`、`SearchQuery`、`MultiQuery`、`SubQuery`、`FTS`、`CollectionSchema`、`FieldSchema`、`IndexParams` 或收到查询返回的 `[]*zvec.Doc`，必须配对调用 `Destroy()` / `zvec.FreeDocs()`。

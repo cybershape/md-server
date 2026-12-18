@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.8.0
-	github.com/zvec-ai/zvec-go v0.8.0
+	github.com/zvec-ai/zvec-go v0.9.0
 )
 
 require (
